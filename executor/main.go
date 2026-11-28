@@ -403,8 +403,10 @@ func (e *executor) run(act map[string]any) error {
 		return e.enableHomeService(act)
 	case "install_bootloader":
 		return e.installBootloader(act)
-	case "configure_flatpak_remote", "install_flatpak":
-		return fmt.Errorf("op %q: not implemented yet (flatpak lands after the VM boots)", op)
+	case "configure_flatpak_remote":
+		return e.configureFlatpakRemote(act)
+	case "install_flatpak":
+		return e.installFlatpak(act)
 	case "install_aur_packages":
 		return e.installAurPackages(act)
 	default:

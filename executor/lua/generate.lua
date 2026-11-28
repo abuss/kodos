@@ -271,23 +271,14 @@ if #aur_pkgs > 0 then
     })
 end
 
--- ====== 9-10. flatpak (needs the flatpak tool, so after install_packages;
+-- ====== flatpak validation (emission happens after activate+create_user;
 -- app ids are Flathub-native: no backend mapping involved) ======
 local fp = resolve.flatpak_plan(conf)
 if (#fp.system > 0 or #fp.users > 0) and not fp.remote then
     error("flatpak packages declared but repos.flatpak is missing")
 end
-if fp.remote then
-    if fp.remote.type ~= "flatpak" then
-        error("repos.flatpak.type must be 'flatpak', got '" .. fp.remote.type .. "'")
-    end
-    act("configure_flatpak_remote", { name = fp.remote.name, url = fp.remote.url })
-end
-if #fp.system > 0 then
-    act("install_flatpak", { ids = fp.system })
-end
-for _, scope in ipairs(fp.users) do
-    act("install_flatpak", { user = scope.user, ids = scope.ids })
+if fp.remote and fp.remote.type ~= "flatpak" then
+    error("repos.flatpak.type must be 'flatpak', got '" .. fp.remote.type .. "'")
 end
 
 -- ====== 11-16. system settings + service settings ======
@@ -412,6 +403,26 @@ for _, s in ipairs(hplan) do
                                  mechanism = s.mechanism, packages = s.packages,
                                  settings = s.settings })
 end
+
+-- ====== flatpak install (AFTER activate_generation + create_user on
+-- purpose: the flatpak binary only exists in the live /usr once the new
+-- generation is activated, and user-scope needs the account to exist.
+-- Apps are STATE under /var/lib/flatpak + ~/.local/share/flatpak: they
+-- are not generation content, so rollback never touches them and the
+-- lockfile keeps them floating (Flathub is the version authority).) ======
+if fp.remote then
+    local fusers = {}
+    for _, scope in ipairs(fp.users) do fusers[#fusers + 1] = scope.user end
+    act("configure_flatpak_remote", { name = fp.remote.name, url = fp.remote.url,
+                                      users = fusers })
+end
+if #fp.system > 0 then
+    act("install_flatpak", { remote = fp.remote.name, ids = fp.system })
+end
+for _, scope in ipairs(fp.users) do
+    act("install_flatpak", { remote = fp.remote.name, user = scope.user, ids = scope.ids })
+end
+
 local bl = conf.boot.bootloader
 act("install_bootloader", { type = bl.type, efi = bl.efi, timeout = bl.timeout })
 
