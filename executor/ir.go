@@ -60,13 +60,15 @@ var opRank = map[string]int{
 	"copy_tree": 5, "configure_repos": 6, "write_file": 7,
 	"install_packages":         8,
 	"install_aur_packages":     8, // same rank: emitted right after install_packages
-	"configure_flatpak_remote": 9, "install_flatpak": 10,
 	"configure_locale": 11, "configure_keyboard": 12, "configure_timezone": 13,
 	"load_kernel_modules": 14, "set_kernel_arguments": 15,
 	"configure_service": 16, "configure_network": 17,
 	"create_generation": 18, "activate_generation": 19,
 	"create_user": 20, "enable_service": 21, "enable_home_service": 22,
-	"install_bootloader": 23,
+	// flatpak runs post-activation: the tool binary lives in the NEW
+	// generation's /usr, and apps are /var state, not generation content.
+	"configure_flatpak_remote": 23, "install_flatpak": 24,
+	"install_bootloader": 25,
 }
 
 func loadJSON(path string, v any) error {
