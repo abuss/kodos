@@ -485,6 +485,43 @@ for _, p in ipairs({ "gnome-shell", "gdm", "gnome-session", "gnome-settings-daem
 end
 os.remove("_scratch_desktop.lua")
 
+-- ====== enable=false desktops are inert: their extra_packages must NOT
+-- leak into the install set (names_in walks the whole tree; the disabled
+-- subtree must be skipped -- odin bug: +546 KDE pkgs from a switched-off
+-- plasma block) ======
+local f_off = assert(io.open("_scratch_desktop_off.lua", "w"))
+f_off:write([[
+return {
+    repos = { base = { type = "arch", mirror = "https://geo.mirror.pkgbuild.com",
+                       branches = { "core", "extra" } } },
+    boot = { bootloader = { type = "grub", efi = true, timeout = 5 } },
+    system = { host_name = "offdesk", timezone = "UTC" },
+    generations = { storage = "store", root = "/kod", keep = 5 },
+    storage = { devices = { disk0 = { device = "/dev/nbd0", type = "gpt", efi = true,
+        partitions = {
+            { name = "boot", size = "512MB", type = "esp", filesystem = "vfat",
+              mountpoint = "/boot", check = false },
+            { name = "root", size = "100%", type = "linux", filesystem = "ext4",
+              mountpoint = "/" } } } } },
+    desktop = {
+        desktops = {
+            gnome  = { enable = true,
+                       extra_packages = { { repo = "base", name = "gnome-tweaks" } } },
+            plasma = { enable = false,
+                       extra_packages = { { repo = "base", name = "dolphin" } } },
+        }
+    },
+}
+]])
+f_off:close()
+local ar_off = run("_scratch_desktop_off.lua")
+assert(ar_off:find('"gnome-tweaks"', 1, true), "enabled extra must install")
+assert(not ar_off:find('"dolphin"', 1, true),
+       "disabled desktop's extras must not enter the install set")
+assert(not ar_off:find('"op": "enable_service"', 1, true),
+       "disabled plasma must enable no service")
+os.remove("_scratch_desktop_off.lua")
+
 -- ====== AUR packages: extracted from config with aur_packages() ======
 local cfg_aur = {
     repos = {

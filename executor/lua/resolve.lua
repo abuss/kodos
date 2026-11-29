@@ -64,12 +64,14 @@ end
 
 -- collect package names tagged to a repo ("base" = canonical distro names,
 -- "flatpak" = Flathub app ids), deduplicated, stable first-seen order
-function M.names_in(t, repo)
+function M.names_in(t, repo, skip)
     local names, seen = {}, {}
     local function walk(x)
         for _, v in pairs(x) do
             if type(v) == "table" then
-                if v.repo == repo and v.name and not seen[v.name] then
+                if skip and skip[v] then
+                    -- excluded subtree (e.g. a desktop with enable=false)
+                elseif v.repo == repo and v.name and not seen[v.name] then
                     seen[v.name] = true
                     names[#names + 1] = v.name
                 elseif type(v) == "table" then
@@ -82,7 +84,7 @@ function M.names_in(t, repo)
     return names
 end
 
-function M.canonical_names(conf) return M.names_in(conf, "base") end
+function M.canonical_names(conf, skip) return M.names_in(conf, "base", skip) end
 
 -- AUR packages: {repo="aur", name="pkg"} extracted only on Arch backend,
 -- user-level only (system-level AUR not supported). Returns sorted list of
@@ -185,7 +187,17 @@ function M.install_set(conf, backend)
     -- enable_service action links; it must be REQUESTED here so the lockfile
     -- pins it and install_packages accepts it (resolve_names maps it, and
     -- honors map=false as a drop+warn like every other canonical name).
-    local requested = M.canonical_names(conf)
+    -- enable=false desktops are EXCLUDED subtrees: names_in walks the whole
+    -- tree, so without this a disabled plasma block's extra_packages would
+    -- silently join the lock and install set (odin: +546 KDE pkgs from a
+    -- desktop the config had switched off).
+    local skip = {}
+    if conf.desktop and conf.desktop.desktops then
+        for _, dcfg in pairs(conf.desktop.desktops) do
+            if not dcfg.enable then skip[dcfg] = true end
+        end
+    end
+    local requested = M.canonical_names(conf, skip)
     if conf.desktop and conf.desktop.display_manager then
         requested[#requested + 1] = conf.desktop.display_manager
     end
