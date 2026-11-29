@@ -61,7 +61,7 @@ type executor struct {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: kodos [exec|apply|status|rollback|selftest|suitetest|lua|version] ...")
+		fmt.Fprintln(os.Stderr, "usage: kodos [exec|apply|selfupdate|status|rollback|selftest|suitetest|lua|version] ...")
 		os.Exit(2)
 	}
 
@@ -114,7 +114,7 @@ func main() {
 			os.Exit(1)
 		}
 	default:
-		fmt.Fprintln(os.Stderr, "usage: kodos [exec|apply|status|rollback|selftest|suitetest|lua|version] ...")
+		fmt.Fprintln(os.Stderr, "usage: kodos [exec|apply|selfupdate|status|rollback|selftest|suitetest|lua|version] ...")
 		os.Exit(2)
 	}
 }
