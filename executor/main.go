@@ -82,6 +82,11 @@ func main() {
 			fmt.Fprintln(os.Stderr, "ERROR:", err)
 			os.Exit(1)
 		}
+	case "selfupdate":
+		if err := cmdSelfUpdate(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "ERROR:", err)
+			os.Exit(1)
+		}
 	case "selftest":
 		cmdSelftest()
 	case "selftest-hook-ns":
