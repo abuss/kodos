@@ -466,7 +466,7 @@ func selftestPure() {
 	// -nographic; current generation first (default=0), every other
 	// surviving generation as its own entry from its ESP gen-N dir
 	cfg := renderGrubCfg(5, "UUID-X", []string{"quiet"}, []grubEntry{
-		{4, "6.18.63-r0", "", ""}, {3, "6.18.60-r0", "/gen-3", ""}})
+		{4, "6.18.63-r0", "", "", "linux-6.18.63-r0", "2026-11-29 05:00"}, {3, "6.18.60-r0", "/gen-3", "", "", ""}})
 	check(strings.Contains(cfg, "linux /vmlinuz-6.18.63-r0 root=UUID=UUID-X ro quiet"),
 		"grub cmdline, got:\n%s", cfg)
 	check(strings.Contains(cfg, "initrd /gen-3/initramfs-6.18.60-r0"),
@@ -483,7 +483,7 @@ func selftestPure() {
 	// at the grub menu). Input both, output both, no arg sniffing.
 	serialCfg := renderGrubCfg(5, "UUID-X",
 		[]string{"console=tty0", "console=ttyS0,115200"},
-		[]grubEntry{{4, "6.18.63-r0", "", ""}})
+		[]grubEntry{{4, "6.18.63-r0", "", "", "", ""}})
 	for name, g := range map[string]string{"quiet-args grub": cfg, "serial-args grub": serialCfg} {
 		check(strings.Contains(g, "terminal_input serial console"),
 			"%s must accept console keyboard, got:\n%s", name, g)

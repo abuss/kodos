@@ -10,6 +10,7 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -21,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 func run(name string, args ...string) error {
@@ -298,12 +300,15 @@ func specsFromAction(act map[string]any) ([]partSpec, error) {
 // directory holding that generation's kernel+initramfs ("" = ESP root).
 // initExt is the initramfs filename extension: Alpine images are
 // initramfs-<kver>, arch images initramfs-<flavor>.img ("" keeps the
-// alpine byte-identical shape).
+// alpine byte-identical shape). kern+date (#8) only decorate the menu
+// title: picking a rollback entry by number alone is guesswork.
 type grubEntry struct {
 	gen     int
 	kver    string
 	dir     string
 	initExt string
+	kern    string
+	date    string
 }
 
 // renderGrubCfg is pure (selftested): ESP-relative kernel paths (vfat,
@@ -329,13 +334,52 @@ terminal_output serial console
 		// the entry names its generation: the kodos-gen initcpio hook (arch)
 		// binds that generation's usr, making the grub menu a real
 		// generation chooser instead of a kernel chooser
-		fmt.Fprintf(&b, `menuentry 'Kodos generation %d' {
+		title := fmt.Sprintf("Kodos generation %d", en.gen)
+		if en.kern != "" || en.date != "" {
+			title += " (" + strings.Join(nonEmpty(en.kern, en.date), ", ") + ")"
+		}
+		fmt.Fprintf(&b, `menuentry '%s' {
 	linux %s/vmlinuz-%s %s kodos.generation=%d
 	initrd %s/initramfs-%s%s
 }
-`, en.gen, en.dir, en.kver, cmdline, en.gen, en.dir, en.kver, en.initExt)
+`, title, en.dir, en.kver, cmdline, en.gen, en.dir, en.kver, en.initExt)
 	}
 	return b.String()
+}
+
+func nonEmpty(xs ...string) []string {
+	var out []string
+	for _, x := range xs {
+		if x != "" {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// genDecor decorates a GRUB menu title (#8) from the generation's own
+// metadata: kernel pin ("linux-7.3.6-arch1-1") and creation timestamp,
+// shortened to minute precision. Empty strings when the metadata cannot
+// be read: an unadorned "Kodos generation N" still boots.
+func genDecor(genDir string) (kern, date string) {
+	p := filepath.Join(genDir, "generation.json")
+	if b, err := os.ReadFile(p); err == nil {
+		var m struct {
+			Kernel    string `json:"kernel"`
+			Timestamp string `json:"timestamp"`
+		}
+		if json.Unmarshal(b, &m) == nil {
+			kern, date = m.Kernel, m.Timestamp
+		}
+	}
+	if date == "" {
+		if st, err := os.Stat(p); err == nil {
+			date = st.ModTime().Format("2006-01-02 15:04")
+		}
+	} else if t, err := time.Parse(time.RFC3339, date); err == nil {
+		date = t.Local().Format("2006-01-02 15:04")
+	}
+	return kern, date
 }
 
 // settingsKey: neutral snake_case -> sshd-style CamelCase keys (pure,
@@ -816,7 +860,7 @@ func (e *executor) ensureChrootMounts() error {
 	for _, src := range []string{"/sys", "/dev"} {
 		target := filepath.Join(e.s.chroot, strings.TrimPrefix(src, "/"))
 		if !isMountpoint(target) {
-			if err := run("mount", "--rbind", src, target); err != nil {
+			if err := mountRetry("--rbind", src, target); err != nil {
 				return err
 			}
 			run("mount", "--make-rslave", target)
@@ -842,6 +886,29 @@ func (e *executor) ensureChrootMounts() error {
 func dirExists(p string) bool {
 	st, err := os.Stat(p)
 	return err == nil && st.IsDir()
+}
+
+// mountRetry: rbind mounts intermittently fail here with
+// "move_mount() failed: No space left on device" (#29) while the mount
+// table is nearly empty and the identical manual command succeeds seconds
+// later: util-linux's new-mount-API path (or transient kernel vfsmount
+// accounting) wedges briefly. Bounded retry with backoff, then the
+// original error.
+func mountRetry(args ...string) error {
+	return retryAttempts(func() error { return run("mount", args...) })
+}
+
+// retryAttempts: 5 tries, 200ms doubling backoff (0.2+0.4+0.8+1.6s max
+// stall). Split out so the policy is unit-testable without a mount.
+func retryAttempts(attempt func() error) error {
+	var err error
+	for i := 0; i < 5; i++ {
+		if err = attempt(); err == nil {
+			return nil
+		}
+		time.Sleep(time.Duration(200*(1<<i)) * time.Millisecond)
+	}
+	return err
 }
 
 func (e *executor) umountChroot() {
@@ -881,7 +948,7 @@ func ensureGenChrootMounts(genDir string) error {
 		if !isRealDir(target) || isMountpoint(target) {
 			continue
 		}
-		if err := run("mount", "--rbind", src, target); err != nil {
+		if err := mountRetry("--rbind", src, target); err != nil {
 			umountGenChroot(genDir)
 			return fmt.Errorf("gen-chroot rbind %s: %w", src, err)
 		}
@@ -975,7 +1042,7 @@ func (e *executor) genChrootSh(script string) error {
 		if err := os.MkdirAll(dst, 0o755); err != nil {
 			return err
 		}
-		if err := run("mount", "--rbind", src, dst); err != nil {
+		if err := mountRetry("--rbind", src, dst); err != nil {
 			return err
 		}
 		run("mount", "--make-rprivate", dst) // never propagate umounts outward
@@ -1964,7 +2031,8 @@ func (e *executor) installBootloader(act map[string]any) error {
 	// SWITCHING remains kodos rollback.
 	bootDst := e.s.chrootResolve(filepath.Join(e.s.chroot, "boot"))
 	genIdx := e.meta.Generation
-	entries := []grubEntry{{genIdx, kver, "", initExt}}
+	ck, cd := genDecor(filepath.Join(e.s.root(), "generation", strconv.Itoa(genIdx)))
+	entries := []grubEntry{{genIdx, kver, "", initExt, ck, cd}}
 	genDirs, _ := filepath.Glob(filepath.Join(e.s.root(), "generation", "[0-9]*"))
 	slices.SortFunc(genDirs, func(a, b string) int {
 		x, _ := strconv.Atoi(filepath.Base(a))
@@ -1981,6 +2049,7 @@ func (e *executor) installBootloader(act map[string]any) error {
 			continue // no kernel tree in that generation: nothing to boot
 		}
 		gkv := strings.TrimPrefix(filepath.Base(gm[0]), "vmlinuz-")
+		gk, gdate := genDecor(gd)
 		dir := filepath.Join(bootDst, fmt.Sprintf("gen-%d", g))
 		if err := filepath.WalkDir(filepath.Join(gd, "boot"), func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
@@ -1998,7 +2067,7 @@ func (e *executor) installBootloader(act map[string]any) error {
 		}); err != nil {
 			return fmt.Errorf("bootloader: generation %d boot copy: %w", g, err)
 		}
-		entries = append(entries, grubEntry{g, gkv, fmt.Sprintf("/gen-%d", g), initExt})
+		entries = append(entries, grubEntry{g, gkv, fmt.Sprintf("/gen-%d", g), initExt, gk, gdate})
 	}
 	// prune ESP gen-N trees whose generation was pruned away
 	alive := map[string]bool{}
