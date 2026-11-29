@@ -37,6 +37,10 @@ type metadata struct {
 	SchemaVersion int               `json:"schema_version"`
 	Generation    int               `json:"generation"`
 	Distro        string            `json:"distro"`
+	// Kernel carries the lockfile's resolved kernel pin (e.g.
+	// "linux-7.3.6-arch1-1") through generation.json so the GRUB menu can
+	// name it (#8); without the field the rewrite drops it silently.
+	Kernel        string            `json:"kernel,omitempty"`
 	Packages      map[string]pkgPin `json:"packages"`
 	Timestamp     string            `json:"timestamp,omitempty"`
 	ConfigHash    string            `json:"config_hash,omitempty"`

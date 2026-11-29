@@ -35,3 +35,28 @@ func TestGrubTitleDecor(t *testing.T) {
 		t.Fatalf("missing metadata must degrade to empty, got %q %q", kern, date)
 	}
 }
+
+// The #8 root-cause regression: the executor loads the lockfile JSON into
+// the metadata struct and re-marshals it into generation.json. If the
+// struct lacks a Kernel field, the lockfile's kernel pin is dropped and
+// the GRUB title loses it. This round-trip must preserve it.
+func TestMetadataPreservesKernel(t *testing.T) {
+	dir := t.TempDir()
+	lockfile := []byte(`{"schema_version":1,"generation":9,"distro":"arch",` +
+		`"kernel":"linux-7.3.6-arch1-1","packages":{},"kernel_args":[]}`)
+	lockPath := filepath.Join(dir, "lock.json")
+	if err := os.WriteFile(lockPath, lockfile, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := loadMetadata(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stampGeneration(dir, meta, []string{}, lockfile, nil); err != nil {
+		t.Fatal(err)
+	}
+	kern, _ := genDecor(dir)
+	if kern != "linux-7.3.6-arch1-1" {
+		t.Fatalf("kernel pin lost through metadata rewrite, got %q", kern)
+	}
+}
