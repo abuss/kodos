@@ -41,6 +41,16 @@ func runIn(dir, name string, args ...string) error {
 	return nil
 }
 
+// invokingHome: $HOME, corrected for the normal kodos entry point,
+// `sudo kodos selfupdate`, where HOME flips to /root but the source tree
+// and file:// mirror belong to the invoking user.
+func invokingHome() string {
+	if su := os.Getenv("SUDO_USER"); su != "" && os.Getenv("HOME") == "/root" {
+		return filepath.Join("/home", su)
+	}
+	return os.Getenv("HOME")
+}
+
 func cmdSelfUpdate(args []string) error {
 	repo, out := "", ""
 	rest := []string{}
@@ -67,14 +77,14 @@ func cmdSelfUpdate(args []string) error {
 			repo = findRepoRoot(wd)
 		}
 		if repo == "" {
-			repo = filepath.Join(os.Getenv("HOME"), "Work", "kodos") // odin convention
+			repo = filepath.Join(invokingHome(), "Work", "kodos") // odin convention
 		}
 		if findRepoRoot(repo) == "" {
 			return fmt.Errorf("selfupdate: no kodos source tree at %s (build/mkarchrepo.sh + executor/); pass --repo", repo)
 		}
 	}
 	if out == "" {
-		out = filepath.Join(os.Getenv("HOME"), "kodos-repo") // mirror of config's file:// repo
+		out = filepath.Join(invokingHome(), "kodos-repo") // mirror of config's file:// repo
 	}
 
 	fmt.Printf("selfupdate: repo %s -> mirror %s\n", repo, out)
