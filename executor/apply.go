@@ -223,10 +223,17 @@ func cmdApply(args []string) error {
 	if err != nil {
 		return err
 	}
-	return apply(arg, dryRun, root, apkBin)
+	return apply(arg, dryRun, root, apkBin, "", true)
 }
 
-func apply(configArg string, dryRun bool, root, apkBin string) error {
+// apply runs the full pipeline. inplace: an installed machine re-runs the
+// stream without storage ops (generate.lua --inplace); install passes
+// false to get the full partition/format stream, exactly like the old
+// run-install.sh calling generate.lua plain. device ("" = no override) is
+// the install --device rewrite: every "/dev/<cfgdev>" path in the actions
+// stream (device, partitions, embedded fstab content) is retargeted to it
+// — the typed equivalent of run-install.sh's sed, word-safe (#10).
+func apply(configArg string, dryRun bool, root, apkBin, device string, inplace bool) error {
 	entry, confDir, err := resolveConfig(configArg)
 	if err != nil {
 		return err
@@ -245,13 +252,40 @@ func apply(configArg string, dryRun bool, root, apkBin string) error {
 	}
 
 	// 1. actions stream (config dir on the Lua module path via searchDir)
-	actionsOut, err := runLuaScript("generate.lua", []string{"--inplace", entry}, confDir)
+	genArgs := []string{entry}
+	if inplace {
+		genArgs = []string{"--inplace", entry}
+	}
+	actionsOut, err := runLuaScript("generate.lua", genArgs, confDir)
 	if err != nil {
 		return fmt.Errorf("generate: %w", err)
 	}
 	var af actionsFile
 	if err := json.Unmarshal([]byte(actionsOut), &af); err != nil {
 		return fmt.Errorf("parse generate output: %w", err)
+	}
+
+	// install --device (#10): retarget the stream's storage ops before
+	// anything (indexes, staging, exec) sees them. Word-safe replacement
+	// keeps /dev/sdab-style names intact.
+	if device != "" {
+		from := ""
+		for _, act := range af.Actions {
+			if field(act, "op") == "partition_disk" {
+				from = field(act, "device")
+				break
+			}
+		}
+		if from == "" {
+			return fmt.Errorf("install: --device %s given but the config stream has no partition_disk op to retarget", device)
+		}
+		actionsOut, err = rewriteDevices(actionsOut, from, device)
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal([]byte(actionsOut), &af); err != nil {
+			return fmt.Errorf("parse rewritten actions: %w", err)
+		}
 	}
 
 	// 2. the configure_repos action carries mirror/branches/repos (#6 always present; emitted after the mounts)
