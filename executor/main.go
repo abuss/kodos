@@ -65,15 +65,18 @@ const helpText = `kodos — generation-based declarative machine management
 
 usage: kodos <command> [flags]
 
-  apply [DIR|FILE.lua] [--root DIR] [--dry-run]
+  apply [DIR|FILE.lua] [layer.lua ...] [--root DIR] [--dry-run]
         converge this machine onto its config (default /etc/kodos/config.lua;
         secrets.json is read from next to the config): generate -> lock
         against live repo indexes -> new generation -> activate -> prune
-  install [--config DIR|FILE.lua] [--device /dev/sdX] [--root DIR]
-          [--yes] [--dry-run]
+  install [--config DIR|FILE.lua] [layer.lua ...] [--device /dev/sdX]
+          [--root DIR] [--binary PATH] [--yes] [--force-wipe] [--dry-run]
         install onto a fresh disk: erase confirmation, refuse a disk that is
         mounted here, then apply against --root (default /mnt/kodos-target;
-        the stream mounts its own partitions) and sync+unmount when done
+        the stream mounts its own partitions) and sync+unmount when done;
+        --binary seeds a kodos into the new generation, --force-wipe
+        destroys the existing partition table first (type the disk path to
+        confirm)
   status [--root DIR]
         list generations and the boot default
   rollback [N] [-root DIR]

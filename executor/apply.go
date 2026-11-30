@@ -202,28 +202,52 @@ func isBoolValue(v flag.Value) bool {
 // splitPositional). Anything left over is a stray positional (or a flag that
 // landed after it): fail closed instead of silently dropping it — that
 // hazard meant a mutating apply against /.
-func parseApplyArgs(args []string) (arg string, dryRun bool, root, apkBin string, err error) {
+// layers: extra positional args are config LAYER files (system.lua-style
+// split configs and runtime payload overrides: last layer wins), passed
+// straight to generate.lua and lockfile.lua, which already take them.
+func parseApplyArgs(args []string) (arg string, dryRun bool, root, apkBin string, layers []string, err error) {
 	fs := flag.NewFlagSet("apply", flag.ContinueOnError)
-	fs.Usage = func() { fmt.Fprintln(fs.Output(), "usage: kodos apply [DIR|FILE.lua] [--dry-run]") }
+	fs.Usage = func() { fmt.Fprintln(fs.Output(), "usage: kodos apply [DIR|FILE.lua] [layer.lua ...] [--dry-run]") }
 	fs.BoolVar(&dryRun, "dry-run", false, "run generate+lock, print the plan, change nothing")
 	fs.StringVar(&root, "root", "/", "target root filesystem (test passthrough, mirrors exec)")
 	fs.StringVar(&apkBin, "apk", "apk", "apk binary for closure resolution (test passthrough)")
 	arg, flagArgs := splitPositional(fs, args)
 	if err := fs.Parse(flagArgs); err != nil {
-		return "", false, "", "", err
+		return "", false, "", "", nil, err
 	}
-	if fs.NArg() != 0 {
-		return "", false, "", "", fmt.Errorf("unexpected argument: %s", fs.Arg(0))
+	if arg != "" {
+		layers = fs.Args() // any further positionals are config layers
+		for _, l := range layers {
+			if strings.HasPrefix(l, "-") {
+				// fail closed: a flag dragged in behind a layer was once
+				// silently dropped, turning a planned apply into a
+				// mutating one against the default root.
+				return "", false, "", "", nil, fmt.Errorf("apply: unexpected argument: %s (flags go before the positional config/layers)", l)
+			}
+		}
 	}
-	return arg, dryRun, root, apkBin, nil
+	return arg, dryRun, root, apkBin, layers, nil
 }
 
 func cmdApply(args []string) error {
-	arg, dryRun, root, apkBin, err := parseApplyArgs(args)
+	arg, dryRun, root, apkBin, layers, err := parseApplyArgs(args)
 	if err != nil {
 		return err
 	}
-	return apply(arg, dryRun, root, apkBin, "", true)
+	return apply(applyOpts{config: arg, dryRun: dryRun, root: root, apkBin: apkBin, layers: layers, inplace: true})
+}
+
+// applyOpts bundles the pipeline knobs; only apply's own path uses the
+// zero-value defaults (inplace, no install extras).
+type applyOpts struct {
+	config  string   // DIR|FILE.lua entry point ("" = /etc/kodos/config.lua)
+	dryRun  bool
+	root    string
+	apkBin  string
+	layers  []string // extra config layers, last wins (media overrides)
+	device  string   // install --device retarget ("" = none)
+	inplace bool     // strip storage ops (installed machine)
+	wipe    bool     // install --force-wipe: partition_disk wipe=true
 }
 
 // apply runs the full pipeline. inplace: an installed machine re-runs the
@@ -233,10 +257,16 @@ func cmdApply(args []string) error {
 // the install --device rewrite: every "/dev/<cfgdev>" path in the actions
 // stream (device, partitions, embedded fstab content) is retargeted to it
 // — the typed equivalent of run-install.sh's sed, word-safe (#10).
-func apply(configArg string, dryRun bool, root, apkBin, device string, inplace bool) error {
+func apply(o applyOpts) error {
+	configArg, dryRun, root, apkBin, device := o.config, o.dryRun, o.root, o.apkBin, o.device
 	entry, confDir, err := resolveConfig(configArg)
 	if err != nil {
 		return err
+	}
+	for i, l := range o.layers { // runLuaScript chdirs: layers must be absolute too
+		if o.layers[i], err = filepath.Abs(l); err != nil {
+			return err
+		}
 	}
 	rootAbs, err := filepath.Abs(root)
 	if err != nil {
@@ -253,9 +283,10 @@ func apply(configArg string, dryRun bool, root, apkBin, device string, inplace b
 
 	// 1. actions stream (config dir on the Lua module path via searchDir)
 	genArgs := []string{entry}
-	if inplace {
-		genArgs = []string{"--inplace", entry}
+	if o.inplace {
+		genArgs = append(genArgs, "--inplace")
 	}
+	genArgs = append(genArgs, o.layers...)
 	actionsOut, err := runLuaScript("generate.lua", genArgs, confDir)
 	if err != nil {
 		return fmt.Errorf("generate: %w", err)
@@ -286,6 +317,28 @@ func apply(configArg string, dryRun bool, root, apkBin, device string, inplace b
 		if err := json.Unmarshal([]byte(actionsOut), &af); err != nil {
 			return fmt.Errorf("parse rewritten actions: %w", err)
 		}
+	}
+
+	// install --force-wipe (#10): tag the partition_disk op so the executor
+	// clears the table + signatures first. Generated streams never carry
+	// the field, so a day-2 apply can never wipe a table (same guard the
+	// media script's sed hack relied on — here it is typed).
+	if o.wipe {
+		hit := false
+		for _, act := range af.Actions {
+			if field(act, "op") == "partition_disk" {
+				act["wipe"] = true
+				hit = true
+			}
+		}
+		if !hit {
+			return fmt.Errorf("install: --force-wipe but the config stream has no partition_disk op")
+		}
+		b, err := json.Marshal(af)
+		if err != nil {
+			return fmt.Errorf("install --force-wipe: %w", err)
+		}
+		actionsOut = string(b)
 	}
 
 	// 2. the configure_repos action carries mirror/branches/repos (#6 always present; emitted after the mounts)
@@ -359,6 +412,7 @@ func apply(configArg string, dryRun bool, root, apkBin, device string, inplace b
 	// 5. lock the closure against exactly these index snapshots
 	lockArgs := append([]string{strconv.Itoa(gen)}, indexes...)
 	lockArgs = append(lockArgs, "--", entry)
+	lockArgs = append(lockArgs, o.layers...)
 	if apkAbs != "" {
 		os.Setenv("KODOS_APK", apkAbs)
 		defer os.Unsetenv("KODOS_APK")
@@ -427,6 +481,13 @@ func printPlan(actionsOut, lockOut string, gen int, root string) {
 	ops := make([]string, len(af.Actions))
 	for i, a := range af.Actions {
 		ops[i] = field(a, "op")
+		if ops[i] == "partition_disk" && a["wipe"] == true {
+			ops[i] = "partition_disk(wipe)" // install --force-wipe is visible in the plan
+		}
+		if ops[i] == "configure_repos" {
+			fmt.Printf("  repos: %s %s (%s)\n", field(a, "type"), field(a, "mirror"),
+				strings.Join(strList(a, "branches"), " "))
+		}
 	}
 	show := ops
 	if len(show) > 6 {

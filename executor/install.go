@@ -12,40 +12,74 @@ package main
 import (
 	"bufio"
 	"encoding/json"
-	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
-func parseInstallArgs(args []string) (config, device, root, apkBin string, yes, dryRun bool, err error) {
-	fs := flag.NewFlagSet("install", flag.ContinueOnError)
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: kodos install [--config DIR|FILE.lua] [--device /dev/sdX] [--root DIR] [--yes] [--dry-run]")
+// parseInstallArgs scans by hand (like selfupdate): positional layers may
+// sit anywhere, and Go's flag pkg would strand every flag after the first
+// positional.
+func parseInstallArgs(args []string) (config, device, root, apkBin, binary string, layers []string, yes, dryRun, wipe bool, err error) {
+	root = "/mnt/kodos-target"
+	apkBin = "apk"
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		val := func() (string, error) {
+			if i+1 >= len(args) {
+				return "", fmt.Errorf("install: %s needs a value", a)
+			}
+			i++
+			return args[i], nil
+		}
+		switch a {
+		case "--config":
+			if config, err = val(); err != nil {
+				return
+			}
+		case "--device":
+			if device, err = val(); err != nil {
+				return
+			}
+		case "--root":
+			if root, err = val(); err != nil {
+				return
+			}
+		case "--apk":
+			if apkBin, err = val(); err != nil {
+				return
+			}
+		case "--binary":
+			if binary, err = val(); err != nil {
+				return
+			}
+		case "--yes":
+			yes = true
+		case "--force-wipe":
+			wipe = true
+		case "--dry-run":
+			dryRun = true
+		default:
+			if strings.HasPrefix(a, "-") {
+				err = fmt.Errorf("install: unknown flag %s (usage: kodos install [--config DIR|FILE.lua] [layer.lua ...] [--device /dev/sdX] [--root DIR] [--binary PATH] [--yes] [--force-wipe] [--dry-run])", a)
+				return
+			}
+			layers = append(layers, a) // positionals are config layers
+		}
 	}
-	fs.StringVar(&config, "config", "", "config dir or file (default /etc/kodos/config.lua)")
-	fs.StringVar(&device, "device", "", "target disk; default: the /dev/... device named in the config")
-	fs.StringVar(&root, "root", "/mnt/kodos-target", "scratch root the action stream mounts its partitions under")
-	fs.StringVar(&apkBin, "apk", "apk", "apk binary for closure resolution")
-	fs.BoolVar(&yes, "yes", false, "skip the erase confirmation")
-	fs.BoolVar(&dryRun, "dry-run", false, "plan the install; write nothing to any disk")
-	if err = fs.Parse(args); err != nil {
-		return "", "", "", "", false, false, err
-	}
-	if fs.NArg() != 0 {
-		return "", "", "", "", false, false, fmt.Errorf("unexpected argument: %s", fs.Arg(0))
-	}
-	return config, device, root, apkBin, yes, dryRun, nil
+	return config, device, root, apkBin, binary, layers, yes, dryRun, wipe, nil
 }
 
 func cmdInstall(args []string) error {
-	config, device, root, apkBin, yes, dry, err := parseInstallArgs(args)
+	config, device, root, apkBin, binary, layers, yes, dry, wipe, err := parseInstallArgs(args)
 	if err != nil {
 		return err
 	}
-	entry, _, err := resolveConfig(config)
+	entry, confDir, err := resolveConfig(config)
 	if err != nil {
 		return err
 	}
@@ -71,10 +105,18 @@ func cmdInstall(args []string) error {
 			}
 		}
 		if !yes {
-			fmt.Printf("\nkodos install: partition/format on %s.\nAn existing kodos partition table is kept; on a foreign table other\npartitions are left alone but named ones may still be formatted. ALL data\non the partitions named by the config on %s will be destroyed.\nType yes to continue: ", device, device)
-			ans, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-			if strings.TrimSpace(ans) != "yes" {
-				return fmt.Errorf("aborted")
+			if wipe {
+				fmt.Printf("\nkodos install --force-wipe: the partition table AND every filesystem signature on %s are destroyed, then the config's layout is written. EVERYTHING on %s is lost.\nType the device path (%s) to continue: ", device, device, device)
+				ans, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+				if strings.TrimSpace(ans) != device {
+					return fmt.Errorf("aborted")
+				}
+			} else {
+				fmt.Printf("\nkodos install: partition/format on %s.\nAn existing kodos partition table is kept; on a foreign table other\npartitions are left alone but named ones may still be formatted. ALL data\non the partitions named by the config on %s will be destroyed.\nType yes to continue: ", device, device)
+				ans, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+				if strings.TrimSpace(ans) != "yes" {
+					return fmt.Errorf("aborted")
+				}
 			}
 		}
 	}
@@ -82,12 +124,38 @@ func cmdInstall(args []string) error {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return err
 	}
-	if err := apply(config, dry, root, apkBin, device, false); err != nil {
+	if err := apply(applyOpts{config: config, dryRun: dry, root: root, apkBin: apkBin, layers: layers, device: device, inplace: false, wipe: wipe}); err != nil {
 		return err
 	}
 	if dry {
 		fmt.Printf("dry-run done: nothing was written to %s\n", device)
 		return nil
+	}
+	// media installs seed the kodos binary into the new generation: no repo
+	// package delivers it yet (the payload IS the package). Written BEFORE
+	// unmount; the generation tree is what boots.
+	if binary != "" {
+		gens := generations(root)
+		if len(gens) == 0 {
+			return fmt.Errorf("install --binary: no generation under %s after apply??", root)
+		}
+		dst := filepath.Join(root, "kod", "generation", strconv.Itoa(gens[len(gens)-1]), "usr", "bin", "kodos")
+		if err := seedBinary(binary, dst); err != nil {
+			return err
+		}
+		fmt.Printf("seeded %s -> %s\n", binary, dst)
+	}
+	// the secrets sidecar must live where the machine's own future applies
+	// read it (next to the target's config), same as the old script did
+	if secrets := filepath.Join(confDir, "secrets.json"); lexists(secrets) {
+		dst := filepath.Join(root, "etc", "kodos", "secrets.json")
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		if err := copyFile(secrets, dst, 0o600); err != nil {
+			return err
+		}
+		fmt.Printf("staged secrets -> %s (0600)\n", dst)
 	}
 	run("sync")
 	if root != "/" {
@@ -95,6 +163,36 @@ func cmdInstall(args []string) error {
 	}
 	fmt.Printf("installed. reboot, boot the kodos generation, then self-manage:\n  kodos status; edit %s; kodos apply\n", entry)
 	return nil
+}
+
+// seedBinary: copy a payload binary into a generation tree (media
+// installs). Refuses same-file sources.
+func seedBinary(src, dst string) error {
+	sAbs, err := filepath.Abs(src)
+	if err != nil {
+		return err
+	}
+	if sAbs == dst {
+		return nil
+	}
+	return copyFile(sAbs, dst, 0o755)
+}
+
+func copyFile(src, dst string, mode os.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
 }
 
 // configDevice: first quoted "/dev/..." in the config source (what the old
