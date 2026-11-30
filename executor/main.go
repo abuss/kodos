@@ -59,9 +59,43 @@ type executor struct {
 	actionsFileBytes  []byte // raw actions file for config_hash fallback
 }
 
+// helpText (#9): the whole command surface, one honest screen. Plumbing is
+// marked plumbing; dev harnesses are named as such.
+const helpText = `kodos — generation-based declarative machine management
+
+usage: kodos <command> [flags]
+
+  apply [DIR|FILE.lua] [--root DIR] [--dry-run]
+        converge this machine onto its config (default /etc/kodos/config.lua;
+        secrets.json is read from next to the config): generate -> lock
+        against live repo indexes -> new generation -> activate -> prune
+  install [--config DIR|FILE.lua] [--device /dev/sdX] [--root DIR]
+          [--yes] [--dry-run]
+        install onto a fresh disk: erase confirmation, refuse a disk that is
+        mounted here, then apply against --root (default /mnt/kodos-target;
+        the stream mounts its own partitions) and sync+unmount when done
+  status [--root DIR]
+        list generations and the boot default
+  rollback [N] [-root DIR]
+        activate a previous generation (N omitted: previous bootable one)
+  selfupdate [--repo DIR] [--out DIR] [--dry-run]
+        rebuild kodos from its git repo and apply with the new binary
+        (run it with privilege: sudo kodos selfupdate)
+  exec -actions A -metadata M -root R [-secrets F] [-arch A] [-dry-run]
+        execute a staged actions stream (plumbing: what apply/install run)
+  lua SCRIPT [ARGS...]
+        run an embedded lua module (plumbing)
+  version
+        version + build revision
+  help
+        this text
+
+  dev/test harnesses: selftest, selftest-hook-ns, suitetest
+`
+
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: kodos [exec|apply|selfupdate|status|rollback|selftest|suitetest|lua|version] ...")
+		fmt.Fprint(os.Stderr, helpText)
 		os.Exit(2)
 	}
 
@@ -69,6 +103,8 @@ func main() {
 	switch cmd {
 	case "version":
 		fmt.Println(versionString())
+	case "help", "--help", "-h":
+		fmt.Print(helpText)
 	case "exec":
 		if err := cmdExec(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "ERROR:", err)
@@ -79,6 +115,11 @@ func main() {
 		}
 	case "apply":
 		if err := cmdApply(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "ERROR:", err)
+			os.Exit(1)
+		}
+	case "install":
+		if err := cmdInstall(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "ERROR:", err)
 			os.Exit(1)
 		}
@@ -114,7 +155,7 @@ func main() {
 			os.Exit(1)
 		}
 	default:
-		fmt.Fprintln(os.Stderr, "usage: kodos [exec|apply|selfupdate|status|rollback|selftest|suitetest|lua|version] ...")
+		fmt.Fprintf(os.Stderr, "unknown command: %s\n\n%s", cmd, helpText)
 		os.Exit(2)
 	}
 }
