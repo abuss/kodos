@@ -81,20 +81,25 @@ func TestResolveConfig(t *testing.T) {
 
 func TestParseApplyArgs(t *testing.T) {
 	// canonical documented form: flags AFTER the positional arg
-	arg, dryRun, root, apkBin, err := parseApplyArgs([]string{"cfg.lua", "-root", "r", "-apk", "a"})
+	arg, dryRun, root, apkBin, _, err := parseApplyArgs([]string{"cfg.lua", "-root", "r", "-apk", "a"})
 	if err != nil || arg != "cfg.lua" || dryRun || root != "r" || apkBin != "a" {
 		t.Fatalf("canonical: got arg=%q dry=%v root=%q apk=%q err=%v", arg, dryRun, root, apkBin, err)
 	}
 	// flags before the arg work too
-	arg, dryRun, _, _, err = parseApplyArgs([]string{"--dry-run", "cfg.lua"})
+	arg, dryRun, _, _, _, err = parseApplyArgs([]string{"--dry-run", "cfg.lua"})
 	if err != nil || arg != "cfg.lua" || !dryRun {
 		t.Fatalf("flags-first: got arg=%q dry=%v err=%v", arg, dryRun, err)
 	}
-	// stray positional: MUST error (fail closed) — silently stopping flag
-	// parsing here once meant a mutating apply against the default root /
-	_, _, _, _, err = parseApplyArgs([]string{"cfg.lua", "stray", "--dry-run"})
-	if err == nil || !strings.Contains(err.Error(), "stray") {
-		t.Fatalf("stray arg: error %v must reject \"stray\"", err)
+	// positionals after the config are LAYERS (media overrides):
+	arg, _, _, _, layers, err := parseApplyArgs([]string{"cfg.lua", "l1.lua", "l2.lua"})
+	if err != nil || arg != "cfg.lua" || len(layers) != 2 || layers[0] != "l1.lua" {
+		t.Fatalf("layers: got arg=%q layers=%v err=%v", arg, layers, err)
+	}
+	// a flag stranded behind a layer: MUST error (fail closed) — silently
+	// stopping flag parsing here once meant a mutating apply against the default root /
+	_, _, _, _, _, err = parseApplyArgs([]string{"cfg.lua", "stray", "--dry-run"})
+	if err == nil || !strings.Contains(err.Error(), "--dry-run") {
+		t.Fatalf("stranded flag: error %v must reject \"--dry-run\"", err)
 	}
 }
 

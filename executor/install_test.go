@@ -6,6 +6,15 @@ import (
 	"testing"
 )
 
+func TestInstallFlags(t *testing.T) {
+	cfg, dev, _, _, bin, layers, yes, dry, wipe, err := parseInstallArgs([]string{
+		"--config", "c.lua", "l1.lua", "--device", "/dev/vdb", "--force-wipe", "--binary", "/payload/kodos", "--yes"})
+	if err != nil || cfg != "c.lua" || dev != "/dev/vdb" || !wipe || !yes || dry ||
+		bin != "/payload/kodos" || len(layers) != 1 || layers[0] != "l1.lua" {
+		t.Fatalf("install flags: cfg=%q dev=%q bin=%q layers=%v yes=%v wipe=%v dry=%v err=%v", cfg, dev, bin, layers, yes, wipe, dry, err)
+	}
+}
+
 func TestParentDisk(t *testing.T) {
 	for dev, want := range map[string]string{
 		"/dev/sda2":       "/dev/sda",

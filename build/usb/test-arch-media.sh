@@ -18,12 +18,12 @@ sh -n "$REPO/build/usb/arch-run-install.sh" || {
     echo "FAIL: installer script syntax"; exit 1;
 }
 
-if grep -Fq '"$TARGET_ROOT/usr/bin/kodos"' "$REPO/build/usb/arch-run-install.sh"; then
+if grep -Fq '$TARGET_ROOT/usr' "$REPO/build/usb/arch-run-install.sh"; then
     echo "FAIL: installer must not write static kodos through activated /usr symlink"
     exit 1
 fi
-grep -Fq 'GEN="$TARGET_ROOT/kod/generation/0"' "$REPO/build/usb/arch-run-install.sh" || {
-    echo "FAIL: installer must write static kodos into the real generation directory"
+grep -Fq 'install --config "$CFG" --binary "$KODOS"' "$REPO/build/usb/arch-run-install.sh" || {
+    echo "FAIL: installer must delegate to kodos install with the payload binary seed"
     exit 1
 }
 
@@ -136,11 +136,11 @@ grep -Fq 'STAGE_SCRIPT:-$REPO/build/usb/mkinstall-usb.sh' "$REPO/build/usb/mkins
     || { echo "ISO builder default override missing"; exit 1; }
 
 DRY=$("$PAYLOAD/arch-run-install.sh" --dry-run --device /dev/nbd99 2>&1)
-printf '%s\n' "$DRY" | grep -q 'DRY-RUN configure_repos' \
-  || { echo "dry-run has no repo op"; exit 1; }
+printf '%s\n' "$DRY" | grep -q 'repos: arch' \
+  || { echo "dry-run has no repo line"; exit 1; }
 printf '%s\n' "$DRY" | grep -q 'https://mirror.rackspace.com/archlinux' \
   || { echo "dry-run lost Arch mirror"; exit 1; }
-printf '%s\n' "$DRY" | grep -q 'DRY-RUN install_packages' \
+printf '%s\n' "$DRY" | grep -q 'install_packages' \
   || { echo "dry-run has no package op"; exit 1; }
 if printf '%s\n' "$DRY" | grep -qE 'APKINDEX|"type": "apk"|file:///'; then
   echo "Arch dry-run leaked apk/local-repo ops"; exit 1
@@ -148,27 +148,28 @@ fi
 
 # --force-wipe must reach the planned stream; the default plan must never wipe.
 FORCE=$("$PAYLOAD/arch-run-install.sh" --dry-run --force-wipe --device /dev/nbd99 2>&1)
-if ! printf '%s\n' "$FORCE" | grep -q 'DRY-RUN partition_disk.*force-wipe'; then
+if ! printf '%s\n' "$FORCE" | grep -q 'partition_disk(wipe)'; then
     printf '%s\n' "$FORCE" | tail -15
     echo "FAIL: --force-wipe never reaches the planned stream"; exit 1
 fi
-if printf '%s\n' "$DRY" | grep -q 'force-wipe'; then
+if printf '%s\n' "$DRY" | grep -q 'wipe'; then
     echo "FAIL: the default install plan wipes a partition table"; exit 1
 fi
 
 # The wipe is a device-path confirmation, never a "yes" menu: the operator
-# must type what gets destroyed (field round 2026-11-20 bare metal).
-if ! grep -Fq 'type the device path' "$REPO/build/usb/arch-run-install.sh"; then
-    echo "FAIL: Arch installer has no device-path wipe confirmation"; exit 1
+# must type what gets destroyed (field round 2026-11-20 bare metal). The
+# confirmation now lives inside kodos install (the launcher delegates).
+if ! grep -Fq 'Type the device path' "$REPO/executor/install.go"; then
+    echo "FAIL: kodos install has no device-path wipe confirmation"; exit 1
 fi
 
 # the config embedded at /etc/kodos/config.lua must load on the installed box
 EMBED=$TDIR/arch-embedded
 rm -rf "$EMBED"; mkdir -p "$EMBED"
 for name in config.lua arch-machine.lua; do
-  jq -r --arg p "/etc/kodos/$name" \
+  printf '%s\n' "$ARCH_GEN" | jq -r --arg p "/etc/kodos/$name" \
     '.actions[] | select(.op=="write_file" and .path==$p) | .content' \
-    "$WORK/actions.json" > "$EMBED/$name"
+    > "$EMBED/$name"
   [ -s "$EMBED/$name" ] && ! grep -qx null "$EMBED/$name" \
     || { echo "no embedded /etc/kodos/$name"; exit 1; }
 done
