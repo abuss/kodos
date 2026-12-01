@@ -41,20 +41,29 @@ helper="yay"}`, `aur(...)` packages) while the modular
 `executor/lua/system.lua` + layers are still Alpine (`type = "apk"`, no
 aur, stale "(Alpine)" header comments).
 
-Sync direction: **modular follows monolithic to Arch+AUR** — the
-monolithic file is the maintained head of the example (its header already
-says DISTRO-NEUTRAL; the arch switch was deliberate in the arch
-milestone). Concretely: system.lua gains the `aur` repo block and the
-`aur(...)` package entries, header/comments re-labelled, `type` stays
-`arch` where monolithic has it. Exit: suitetest fully green — the old
-"known baseline failure" is deleted from gate expectations.
+Sync direction (user ruling, 2026-12-01, amends the first draft):
+**Split — keep both, drop cross-distro equivalence.** The eszkoz example
+(modular AND monolithic forms) stays Alpine and stays equivalence-
+checked; the Arch-enriched monolithic content moves out of the test's
+view into a separate documented showcase, `example/odin/configuration.lua`
+(a real Arch+AUR workstation shape — matches odin's live config), which
+carries no equivalence obligation.
+
+Concretely: `example/eszkoz/configuration.lua` is restored to Alpine
+parity with the modular merge — the drift is 18 diffs, all in the
+monolithic file (repos.base arch→apk+dl-cdn+branches, drop `repos.aur`,
+drop `desktop` block, drop `locale.extra`, locale.default back to en_US,
+drop `base("wireless-regdb","intel-ucode")`, drop the `aur(...)` user
+packages). Exit: suitetest fully green — the old "known baseline
+failure" is deleted from gate expectations.
 
 ## Decision 3 — strip sites and docs
 
 Helper blocks deleted from (all tracked):
 
 - `example/eszkoz/configuration.lua`, `configuration-fixed.lua`,
-  `configuration-test.lua`
+  `configuration-test.lua`, and the new `example/odin/configuration.lua`
+  showcase (copied from the current monolithic file, block stripped too)
 - `build/usb/config/config.lua` (alpine install-media config; regenerated
   media inherit the change)
 - docs claims: `example/eszkoz/README.md` ("self-contained helpers"),
