@@ -495,7 +495,8 @@ return {
     repos = { base = { type = "arch", mirror = "https://geo.mirror.pkgbuild.com",
                        branches = { "core", "extra" } } },
     boot = { bootloader = { type = "grub", efi = true, timeout = 5 } },
-    system = { host_name = "offdesk", timezone = "UTC" },
+    system = { host_name = "offdesk", timezone = "UTC",
+               locale = { default = "en_US.UTF-8" } },
     generations = { storage = "store", root = "/kod", keep = 5 },
     storage = { devices = { disk0 = { device = "/dev/nbd0", type = "gpt", efi = true,
         partitions = {
@@ -504,6 +505,7 @@ return {
             { name = "root", size = "100%", type = "linux", filesystem = "ext4",
               mountpoint = "/" } } } } },
     desktop = {
+        display_manager = "gdm",
         desktops = {
             gnome  = { enable = true,
                        extra_packages = { { repo = "base", name = "gnome-tweaks" } } },
@@ -518,8 +520,8 @@ local ar_off = run("_scratch_desktop_off.lua")
 assert(ar_off:find('"gnome-tweaks"', 1, true), "enabled extra must install")
 assert(not ar_off:find('"dolphin"', 1, true),
        "disabled desktop's extras must not enter the install set")
-assert(not ar_off:find('"op": "enable_service"', 1, true),
-       "disabled plasma must enable no service")
+assert(not ar_off:find('"sddm"', 1, true),
+       "disabled plasma must enable no plasma service (DM service from display_manager is fine)")
 os.remove("_scratch_desktop_off.lua")
 
 -- ====== AUR packages: extracted from config with aur_packages() ======

@@ -29,4 +29,9 @@ local shadow = dofile("_scratch_shadow.lua")
 os.remove("_scratch_shadow.lua")
 assert(shadow.b == "mine", "local helper must shadow the prelude global")
 
+-- the Arch showcase must parse under the prelude and stay Arch+AUR
+local odin = dofile("../../example/odin/configuration.lua")
+assert(odin.repos.base.type == "arch" and odin.repos.aur.type == "aur",
+    "example/odin showcase must stay Arch+AUR")
+
 print("PASS: config prelude globals")
