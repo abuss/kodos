@@ -11,7 +11,7 @@ backend registry. Portability verdict + next steps: [PORTABILITY.md](PORTABILITY
 
 | Form | Files |
 |---|---|
-| Monolithic | `configuration.lua` (single file, self-contained helpers) |
+| Monolithic | `configuration.lua` (single file; helper globals provided by kodos) |
 | Modular | `system.lua` + `home.lua` + `modules/` + `packages/` + `kodos.lua` |
 | Backend | `backends/alpine.lua` (picked by `repos.base.type`) |
 
