@@ -14,6 +14,10 @@
 
 local resolve = require("resolve")
 
+-- #36: kodos injects these via lua/prelude.lua; bare host-lua sets them.
+local k = require("kodos")
+base, flatpak, aur, extend = k.base, k.flatpak, k.aur, k.extend
+
 local valid = {}
 for _, f in ipairs({ arg[1] or "main.pkgs", arg[2] or "community.pkgs" }) do
     local fh = assert(io.open(f))
