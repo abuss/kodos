@@ -165,6 +165,21 @@ func runLuaScript(name string, args []string, searchDir string) (string, error) 
 		pt.RawSetString(modname, fn)
 	}
 
+	// Config prelude (#36): run lua/prelude.lua before the entry script
+	// so every script — and every config layer it dofiles — sees the
+	// base/flatpak/aur/extend helper globals.
+	pre, err := luaFS.ReadFile("lua/prelude.lua")
+	if err != nil {
+		return "", fmt.Errorf("prelude: %w", err)
+	}
+	pfn, err := L.Load(strings.NewReader(string(pre)), "@prelude.lua")
+	if err != nil {
+		return "", fmt.Errorf("compile prelude: %w", err)
+	}
+	if err := L.CallByParam(lua.P{Fn: pfn, NRet: 0, Protect: true}); err != nil {
+		return "", fmt.Errorf("prelude: %w", err)
+	}
+
 	// Override os.exit so scripts that call it raise a Lua error instead of
 	// killing the Go process. Exit code 0 raises "exit:0", non-zero raises
 	// "exit:N". Callers can pcall and check the message.

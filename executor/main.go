@@ -284,6 +284,7 @@ func cmdSuitetest() error {
 		"test-generate.lua",
 		"test-lock.lua",
 		"test-arch-lock.lua",
+		"test-prelude.lua",
 	}
 	for _, s := range suites {
 		out, err := runLuaScript(s, nil, "")
