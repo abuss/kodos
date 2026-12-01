@@ -31,6 +31,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -702,9 +703,17 @@ func (e *executor) apkSimulate(addArgs []string) (map[string]string, error) {
 	return resolved, nil
 }
 
+// fetchParallel: bounded mirror-fetch concurrency (#34). Constant on
+// purpose — mirrors do not like large fan-out and nobody has asked for a
+// knob (ponytail: revisit only when someone does).
+const fetchParallel = 6
+
 // fetchMissing: fetch+unpack every resolved package not already in the store.
 // Sorted (map order is random) with one progress line per package: a full
 // install is hundreds of downloads over minutes — silence looks like a hang.
+// The progress line prints when a fetch *completes* (counter still counts to
+// len(todo)); #34's workers interleave the lines, so the mutex keeps each
+// line whole.
 func (e *executor) fetchMissing(resolved map[string]string) error {
 	type pv struct{ name, ver string }
 	var todo []pv
@@ -714,13 +723,57 @@ func (e *executor) fetchMissing(resolved map[string]string) error {
 		}
 	}
 	slices.SortFunc(todo, func(a, b pv) int { return strings.Compare(a.name, b.name) })
-	for i, t := range todo {
-		fmt.Printf("  fetch %d/%d: %s %s\n", i+1, len(todo), t.name, t.ver)
-		if err := e.fetchUnpack(t.name, t.ver); err != nil {
-			return fmt.Errorf("fetch %s %s: %w", t.name, t.ver, err)
-		}
+	// Store/cache paths are already per-package, so only the first-error
+	// record and the progress counter need the mutex. On the first hard
+	// error the pool stops STARTING new fetches (drains the channel) and
+	// returns after <=fetchParallel in-flight downloads finish: the partial
+	// store stays valid — entries land only in their own complete dirs, and
+	// the next apply re-fetches just the missing ones (#34).
+	var (
+		wg      sync.WaitGroup
+		mu      sync.Mutex
+		firstEr error
+		done    int
+	)
+	ch := make(chan pv)
+	for w := 0; w < min(fetchParallel, len(todo)); w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for t := range ch {
+				mu.Lock()
+				aborted := firstEr != nil
+				mu.Unlock()
+				if aborted {
+					continue
+				}
+				if err := e.fetchUnpack(t.name, t.ver); err != nil {
+					mu.Lock()
+					if firstEr == nil {
+						firstEr = fmt.Errorf("fetch %s %s: %w", t.name, t.ver, err)
+					}
+					mu.Unlock()
+					continue
+				}
+				mu.Lock()
+				done++
+				fmt.Printf("  fetch %d/%d: %s %s\n", done, len(todo), t.name, t.ver)
+				mu.Unlock()
+			}
+		}()
 	}
-	return nil
+	for _, t := range todo {
+		ch <- t
+	}
+	close(ch)
+	wg.Wait()
+	// Abort visibility (#34 review): progress lines stop mid-count on an
+	// abort, which reads like the rest vanished. Say the skip is deliberate
+	// (the error itself still surfaces once, via the return, not twice).
+	if firstEr != nil && done < len(todo) {
+		fmt.Printf("  fetch aborted after %d/%d: rest skipped, next apply re-fetches them\n", done, len(todo))
+	}
+	return firstEr
 }
 
 func (e *executor) fetchUnpack(name, version string) error {
