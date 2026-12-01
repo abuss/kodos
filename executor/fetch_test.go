@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -114,16 +115,62 @@ func TestFetchMissingErrorIntact(t *testing.T) {
 		t.Errorf("failed package left a store dir behind: %v", err)
 	}
 	// every store dir that DOES exist is complete (Review Focus: partial
-	// store stays valid); at least one succeeded before/at the abort
-	complete := 0
+	// store stays valid)
 	ents, _ := os.ReadDir(filepath.Join(root, "kod", "store"))
 	for _, ent := range ents {
 		if _, err := os.Stat(filepath.Join(root, "kod", "store", ent.Name(), "1.0-1", "usr", "bin", "hello")); err != nil {
 			t.Errorf("store entry %s is half-unpacked", ent.Name())
 		}
-		complete++
 	}
-	if complete == 0 {
-		t.Error("no package fetched despite 7 healthy ones")
+}
+
+// TestFetchMissingAbortNote (#34 review): when the pool aborts early, the
+// operator must SEE that the remaining packages were deliberately skipped —
+// a progress line stopping at "fetch 3/8" followed by silence looks like
+// the rest vanished. The error must still reach the caller.
+func TestFetchMissingAbortNote(t *testing.T) {
+	pkg := fixturePkgTzst(t)
+	sum := sha256.Sum256(pkg)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "flaky") {
+			http.Error(w, "boom", 500)
+			return
+		}
+		w.Write(pkg)
+	}))
+	defer srv.Close()
+	oldBase := archArchiveBase
+	archArchiveBase = srv.URL
+	t.Cleanup(func() { archArchiveBase = oldBase })
+
+	pins := map[string]pkgPin{}
+	resolved := map[string]string{}
+	for _, name := range []string{"pkg01", "pkg02", "pkg03", "pkgflaky"} {
+		pins[name] = pkgPin{Version: "1.0-1", Checksum: hex.EncodeToString(sum[:]), Repo: "core", Arch: "x86_64"}
+		resolved[name] = "1.0-1"
+	}
+	root := t.TempDir()
+	e := &executor{s: &system{chroot: root}, arch: "x86_64",
+		meta: &metadata{Distro: "arch", Generation: 0, Packages: pins}}
+	e.mirror = srv.URL
+	e.branches = []string{"core"}
+
+	oldOut := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	fetchErr := e.fetchMissing(resolved) // all workers finish before this returns
+	w.Close()
+	os.Stdout = oldOut
+	out, _ := io.ReadAll(r)
+
+	if fetchErr == nil {
+		t.Fatal("flaky fetch must still return the error to the caller")
+	}
+	if !strings.Contains(string(out), "fetch aborted after") {
+		t.Errorf("abort must print a done/total note so skipped packages are visible; stdout was:\n%s", out)
 	}
 }

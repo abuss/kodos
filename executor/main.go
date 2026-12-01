@@ -767,6 +767,12 @@ func (e *executor) fetchMissing(resolved map[string]string) error {
 	}
 	close(ch)
 	wg.Wait()
+	// Abort visibility (#34 review): progress lines stop mid-count on an
+	// abort, which reads like the rest vanished. Say the skip is deliberate
+	// (the error itself still surfaces once, via the return, not twice).
+	if firstEr != nil && done < len(todo) {
+		fmt.Printf("  fetch aborted after %d/%d: rest skipped, next apply re-fetches them\n", done, len(todo))
+	}
 	return firstEr
 }
 
