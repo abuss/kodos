@@ -22,14 +22,31 @@ import (
 )
 
 type system struct {
-	chroot string // host path of the target root (e.g. ./rootfs)
-	Distro string // "alpine" (zero value keeps alpine naming) | "arch":
+	chroot   string // host path of the target root (e.g. ./rootfs)
+	storeDir string // store override (kodos shell per-user store); "" = root()/store
+	Distro   string // "alpine" (zero value keeps alpine naming) | "arch":
 	// only the conf-conflict extension differs (.apknew vs .pacnew)
 }
 
-func (s *system) root() string  { return filepath.Join(s.chroot, "kod") }
-func (s *system) store() string { return filepath.Join(s.root(), "store") }
-func (s *system) cache() string { return filepath.Join(s.root(), "cache") }
+func (s *system) root() string { return filepath.Join(s.chroot, "kod") }
+
+// store() returns the package store: the generations store under root(),
+// or an explicit override (kodos shell's per-user store, #14 first slice).
+func (s *system) store() string {
+	if s.storeDir != "" {
+		return s.storeDir
+	}
+	return filepath.Join(s.root(), "store")
+}
+// cache: download cache next to the store — with a storeDir override
+// (shell's per-user store) the cache follows it, keeping every user-level
+// write inside the user's own tree.
+func (s *system) cache() string {
+	if s.storeDir != "" {
+		return filepath.Join(filepath.Dir(s.storeDir), "cache")
+	}
+	return filepath.Join(s.root(), "cache")
+}
 func (s *system) genDir(n int) string {
 	return filepath.Join(s.root(), "generation", strconv.Itoa(n))
 }

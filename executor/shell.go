@@ -5,6 +5,9 @@ package main
 // manifest pin > lockfile-resolved latest), ensure the store entry exists
 // (fetch only: no generation is staged or activated, live /usr untouched),
 // then exec the command with the store bin dirs first on PATH.
+// Store (#14 first slice): root uses /kod/store; a plain user fetches into
+// a private cache store (~/.cache/kodos/store) and reads the world-readable
+// system store in place, so installed entries never refetch.
 // NOT hermetic by design (v1): shared libs resolve against the live /usr;
 // a missing dependency surfaces as the command's own not-found/exec error
 // and the user names it with another -p. No sandbox, no isolation beyond
@@ -40,13 +43,36 @@ func parsePkgSpec(s string) (name, version string, err error) {
 	return name, version, nil
 }
 
+// shellStorePath: where fetched store entries land. Root uses the
+// generations store; a plain user gets the XDG cache store (re-fetchable
+// by definition — deleting it costs bandwidth, nothing else). The -store
+// flag overrides both.
+func shellStorePath(euid int, flagVal, xdgCacheHome, home string) string {
+	if flagVal != "" {
+		return flagVal
+	}
+	if euid == 0 {
+		return "/kod/store"
+	}
+	if xdgCacheHome == "" {
+		xdgCacheHome = filepath.Join(home, ".cache")
+	}
+	return filepath.Join(xdgCacheHome, "kodos", "store")
+}
+
 // shellBinDirs: store bin dirs for the requested packages, in -p order.
+// Entries the world-readable system store already carries are reused in
+// place (no re-download); the rest target userStore and get fetched.
 // ponytail: v1 prepends usr/bin only (alpine and arch packages carry
 // binaries there); usr/sbin joins when someone actually needs it.
-func shellBinDirs(storeDir string, names []string, vers map[string]string) []string {
+func shellBinDirs(systemStore, userStore string, names []string, vers map[string]string) []string {
 	var out []string
 	for _, n := range names {
-		out = append(out, filepath.Join(storeDir, n, vers[n], "usr", "bin"))
+		base := userStore
+		if isRealDir(filepath.Join(systemStore, n, vers[n])) {
+			base = systemStore
+		}
+		out = append(out, filepath.Join(base, n, vers[n], "usr", "bin"))
 	}
 	return out
 }
@@ -74,12 +100,13 @@ func cmdShell(args []string) error {
 	fs := flag.NewFlagSet("shell", flag.ContinueOnError)
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(),
-			"usage: kodos shell -p PKG[@VER] [-p ...] [-config DIR|FILE.lua] [-root DIR] [-- cmd args...]")
+			"usage: kodos shell -p PKG[@VER] [-p ...] [-config DIR|FILE.lua] [-root DIR] [-store DIR] [-- cmd args...]")
 	}
 	var specs stringList
 	fs.Var(&specs, "p", "package[@version] to put on PATH (repeatable)")
 	config := fs.String("config", "", "config DIR|FILE.lua (default /etc/kodos/config.lua)")
 	root := fs.String("root", "/", "target root filesystem")
+	store := fs.String("store", "", "package store (default: /kod/store as root, ~/.cache/kodos/store as user)")
 	apkBin := fs.String("apk", "apk", "apk binary for closure resolution")
 	// Go's flag stops at the first non-flag, so everything from the first
 	// positional (or after --) is the command.
@@ -220,12 +247,31 @@ func cmdShell(args []string) error {
 		vers[n] = p.Version
 	}
 
+	// Store selection (#14 first slice): root writes the generations
+	// store; a plain user gets a private cache store and can still READ
+	// the world-readable system store, so installed packages are reused
+	// without refetch. -store overrides both (plumbing/tests).
+	systemStore := filepath.Join(rootAbs, "kod", "store")
+	storePath := shellStorePath(os.Geteuid(), *store, os.Getenv("XDG_CACHE_HOME"), os.Getenv("HOME"))
+	if storePath == "/kod/store" {
+		storePath = systemStore // the root default follows -root
+	}
+
 	// Fetch the missing store entries through the normal fetch path —
 	// fetch-only: the entries land in the store but no generation
 	// references them, so the live system is unchanged (a warm store just
 	// makes the next shell instant, mirroring nix store reuse).
+	fetchVers := vers
+	if storePath != systemStore {
+		fetchVers = map[string]string{}
+		for n, v := range vers {
+			if !isRealDir(filepath.Join(systemStore, n, v)) {
+				fetchVers[n] = v
+			}
+		}
+	}
 	e := &executor{
-		s:        &system{chroot: rootAbs},
+		s:        &system{chroot: rootAbs, storeDir: storePath},
 		meta:     &metadata{SchemaVersion: 1, Distro: af.Distro, Packages: pins},
 		arch:     "x86_64",
 		mirror:   mirror,
@@ -235,14 +281,14 @@ func cmdShell(args []string) error {
 		e.localRepos = append(e.localRepos,
 			struct{ name, url, hostSrc string }{lr.name, lr.url, lr.src})
 	}
-	if err := e.fetchMissing(vers); err != nil {
+	if err := e.fetchMissing(fetchVers); err != nil {
 		return err
 	}
 
 	// PATH-first exec: cwd/HOME unchanged, no wrapper beyond resolving
 	// $SHELL. The command itself resolves through the mutated PATH, so
 	// store packages can run each other.
-	bins := shellBinDirs(filepath.Join(rootAbs, "kod", "store"), names, vers)
+	bins := shellBinDirs(systemStore, storePath, names, vers)
 	os.Setenv("PATH", strings.Join(append(bins, os.Getenv("PATH")), string(os.PathListSeparator)))
 
 	argv := fs.Args()
