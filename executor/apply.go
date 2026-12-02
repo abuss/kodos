@@ -72,6 +72,67 @@ func chooseIndexFetch(repoType string, localRepos []localRepoRef) (string, error
 	}
 }
 
+// reposFromStream pulls mirror/branches/repo-type/local-repos out of the
+// configure_repos action (apply step 2; shell.go reuses it for its own
+// repo access).
+func reposFromStream(af actionsFile) (mirror string, branches []string, repoType string, localRepos []localRepoRef, err error) {
+	for _, act := range af.Actions {
+		if field(act, "op") != "configure_repos" {
+			continue
+		}
+		mirror = field(act, "mirror")
+		branches = strList(act, "branches")
+		repoType = field(act, "type")
+		if rs, _ := act["repos"].([]any); rs != nil {
+			for _, r := range rs {
+				m, _ := r.(map[string]any)
+				lr := localRepoRef{name: field(m, "name"), url: field(m, "url")}
+				lr.src, _ = m["src"].(string)
+				localRepos = append(localRepos, lr)
+			}
+		}
+		break
+	}
+	if mirror == "" || len(branches) == 0 {
+		return "", nil, "", nil, fmt.Errorf("no configure_repos op (or no mirror/branches) in the generated stream")
+	}
+	return mirror, branches, repoType, localRepos, nil
+}
+
+// streamIndexes fetches every index snapshot for a generated stream into
+// tmp (apply step 3; shell reuses it for floating -p resolves). A failed
+// fetch returns before any other side effect ran.
+func streamIndexes(mirror string, branches []string, repoType string, localRepos []localRepoRef, tmp string) ([]string, error) {
+	kind, err := chooseIndexFetch(repoType, localRepos)
+	if err != nil {
+		return nil, err
+	}
+	var indexes []string
+	if kind == "arch" {
+		indexes, err = fetchArchIndexes(mirror, branches, "x86_64", tmp)
+		// local arch repos: same ALPM layout, branch dir = entry name;
+		// appended last so "first index wins" keeps the mirror authoritative.
+		for _, lr := range localRepos {
+			if err != nil {
+				break
+			}
+			base := lr.url
+			if lr.src != "" {
+				base = "file://" + lr.src
+			}
+			var extra []string
+			extra, err = fetchArchIndexes(base, []string{lr.name}, "x86_64", tmp)
+			indexes = append(indexes, extra...)
+		}
+	} else {
+		indexes, err = fetchIndexes(mirror, branches, localRepos, tmp)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return indexes, nil
+}
+
 // fetchIndexes fetches every repo index into tmp and returns the paths in
 // lockfile.lua's order (https branches first, local repos last — first
 // index wins = repo priority). It fails naming the exact URL/path, and
@@ -342,29 +403,9 @@ func apply(o applyOpts) error {
 	}
 
 	// 2. the configure_repos action carries mirror/branches/repos (#6 always present; emitted after the mounts)
-	var mirror string
-	var branches []string
-	var localRepos []localRepoRef
-	var repoType string
-	for _, act := range af.Actions {
-		if field(act, "op") != "configure_repos" {
-			continue
-		}
-		mirror = field(act, "mirror")
-		branches = strList(act, "branches")
-		repoType = field(act, "type")
-		if rs, _ := act["repos"].([]any); rs != nil {
-			for _, r := range rs {
-				m, _ := r.(map[string]any)
-				lr := localRepoRef{name: field(m, "name"), url: field(m, "url")}
-				lr.src, _ = m["src"].(string)
-				localRepos = append(localRepos, lr)
-			}
-		}
-		break
-	}
-	if mirror == "" || len(branches) == 0 {
-		return fmt.Errorf("no configure_repos op (or no mirror/branches) in the generated stream")
+	mirror, branches, repoType, localRepos, err := reposFromStream(af)
+	if err != nil {
+		return err
 	}
 
 	// 3. ALL index fetching happens here, before any other side effect
@@ -374,31 +415,7 @@ func apply(o applyOpts) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	kind, err := chooseIndexFetch(repoType, localRepos)
-	if err != nil {
-		return err
-	}
-
-	var indexes []string
-	if kind == "arch" {
-		indexes, err = fetchArchIndexes(mirror, branches, "x86_64", tmp)
-		// local arch repos: same ALPM layout, branch dir = entry name;
-		// appended last so "first index wins" keeps the mirror authoritative.
-		for _, lr := range localRepos {
-			if err != nil {
-				break
-			}
-			base := lr.url
-			if lr.src != "" {
-				base = "file://" + lr.src
-			}
-			var extra []string
-			extra, err = fetchArchIndexes(base, []string{lr.name}, "x86_64", tmp)
-			indexes = append(indexes, extra...)
-		}
-	} else {
-		indexes, err = fetchIndexes(mirror, branches, localRepos, tmp)
-	}
+	indexes, err := streamIndexes(mirror, branches, repoType, localRepos, tmp)
 	if err != nil {
 		return err
 	}
