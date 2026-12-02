@@ -85,9 +85,11 @@ usage: kodos <command> [flags]
   shell -p PKG[@VER] [-p ...] [-config DIR|FILE.lua] [-- cmd args...]
         ephemeral per-package shell (nix-shell equivalent): put those store
         packages first on PATH and exec cmd (default $SHELL); missing ones
-        are fetched into the store, but no generation is staged or
-        activated and live /usr is untouched (not hermetic: libs resolve
-        against the running system — add -p for deps)
+        are fetched into the store — /kod/store as root, a per-user cache
+        store (~/.cache/kodos/store) otherwise, entries the system store
+        already carries are reused without refetch — but no generation is
+        staged or activated and live /usr is untouched (not hermetic:
+        libs resolve against the running system — add -p for deps)
   selfupdate [--repo DIR] [--out DIR] [--dry-run]
         rebuild kodos from its git repo and apply with the new binary
         (run it with privilege: sudo kodos selfupdate)

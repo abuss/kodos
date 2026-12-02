@@ -27,11 +27,44 @@ func TestParsePkgSpec(t *testing.T) {
 }
 
 func TestShellBinDirs(t *testing.T) {
-	got := shellBinDirs("/kod/store", []string{"b", "a"},
-		map[string]string{"a": "1-1", "b": "2-2"})
-	want := "/kod/store/b/2-2/usr/bin:/kod/store/a/1-1/usr/bin"
+	// both absent: fetch targets are the user store
+	got := shellBinDirs("/kod/store", "/home/u/.cache/kodos/store",
+		[]string{"b", "a"}, map[string]string{"a": "1-1", "b": "2-2"})
+	want := "/home/u/.cache/kodos/store/b/2-2/usr/bin:/home/u/.cache/kodos/store/a/1-1/usr/bin"
 	if s := strings.Join(got, ":"); s != want {
 		t.Errorf("shellBinDirs = %s; want %s", s, want)
+	}
+	// b present in the system store (world-readable): reused in place,
+	// a still targets the user store
+	sys := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(sys, "b", "2-2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got = shellBinDirs(sys, "/home/u/.cache/kodos/store",
+		[]string{"b", "a"}, map[string]string{"a": "1-1", "b": "2-2"})
+	want = filepath.Join(sys, "b", "2-2", "usr", "bin") +
+		":/home/u/.cache/kodos/store/a/1-1/usr/bin"
+	if s := strings.Join(got, ":"); s != want {
+		t.Errorf("shellBinDirs (system hit) = %s; want %s", s, want)
+	}
+}
+
+func TestShellStorePath(t *testing.T) {
+	// root stays on the system store
+	if got := shellStorePath(0, "", "", "/root"); got != "/kod/store" {
+		t.Errorf("root store = %s; want /kod/store", got)
+	}
+	// plain user: XDG cache wins when set
+	if got := shellStorePath(1000, "", "/data/cache", "/home/u"); got != "/data/cache/kodos/store" {
+		t.Errorf("XDG store = %s", got)
+	}
+	// ...else ~/.cache
+	if got := shellStorePath(1000, "", "", "/home/u"); got != "/home/u/.cache/kodos/store" {
+		t.Errorf("fallback store = %s", got)
+	}
+	// -store flag overrides everything
+	if got := shellStorePath(0, "/tmp/s", "", "/home/u"); got != "/tmp/s" {
+		t.Errorf("flag store = %s", got)
 	}
 }
 
