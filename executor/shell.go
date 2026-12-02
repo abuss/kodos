@@ -1,0 +1,264 @@
+package main
+
+// shell.go — kodos shell (#37): ephemeral per-package shells (nix-shell
+// equivalent). Resolve each -p package (@ver explicit > current-generation
+// manifest pin > lockfile-resolved latest), ensure the store entry exists
+// (fetch only: no generation is staged or activated, live /usr untouched),
+// then exec the command with the store bin dirs first on PATH.
+// NOT hermetic by design (v1): shared libs resolve against the live /usr;
+// a missing dependency surfaces as the command's own not-found/exec error
+// and the user names it with another -p. No sandbox, no isolation beyond
+// PATH. v2 hermetic mode (scratch hardlink tree via cowCopy + genChroot
+// mounts + chroot sh) would reuse existing ops.go machinery — build it
+// only if v1 proves wanted.
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+)
+
+// parsePkgSpec splits one -p argument: name or name@version ('@' appears
+// in neither package names nor apk/arch versions, so the split is safe).
+func parsePkgSpec(s string) (name, version string, err error) {
+	if i := strings.LastIndex(s, "@"); i >= 0 {
+		name, version = s[:i], s[i+1:]
+		if version == "" {
+			return "", "", fmt.Errorf("empty version in -p %q", s)
+		}
+	} else {
+		name = s
+	}
+	if name == "" {
+		return "", "", fmt.Errorf("empty package name in -p %q", s)
+	}
+	return name, version, nil
+}
+
+// shellBinDirs: store bin dirs for the requested packages, in -p order.
+// ponytail: v1 prepends usr/bin only (alpine and arch packages carry
+// binaries there); usr/sbin joins when someone actually needs it.
+func shellBinDirs(storeDir string, names []string, vers map[string]string) []string {
+	var out []string
+	for _, n := range names {
+		out = append(out, filepath.Join(storeDir, n, vers[n], "usr", "bin"))
+	}
+	return out
+}
+
+// currentManifest loads the active generation's version manifest (the
+// same generation.json exec/status read), or nil on a machine that has
+// never activated a generation — there everything floats.
+func currentManifest(chroot string) (*metadata, error) {
+	n, why := currentGeneration(chroot)
+	if n < 0 {
+		if why != "" {
+			return nil, fmt.Errorf("shell: %s", why)
+		}
+		return nil, nil
+	}
+	return loadMetadata(filepath.Join(chroot, "kod", "generation", fmt.Sprint(n), "generation.json"))
+}
+
+type stringList []string
+
+func (l *stringList) String() string     { return strings.Join(*l, " ") }
+func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
+
+func cmdShell(args []string) error {
+	fs := flag.NewFlagSet("shell", flag.ContinueOnError)
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(),
+			"usage: kodos shell -p PKG[@VER] [-p ...] [-config DIR|FILE.lua] [-root DIR] [-- cmd args...]")
+	}
+	var specs stringList
+	fs.Var(&specs, "p", "package[@version] to put on PATH (repeatable)")
+	config := fs.String("config", "", "config DIR|FILE.lua (default /etc/kodos/config.lua)")
+	root := fs.String("root", "/", "target root filesystem")
+	apkBin := fs.String("apk", "apk", "apk binary for closure resolution")
+	// Go's flag stops at the first non-flag, so everything from the first
+	// positional (or after --) is the command.
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("parse flags: %w", err)
+	}
+	if len(specs) == 0 {
+		fs.Usage()
+		return fmt.Errorf("shell: at least one -p PKG is required")
+	}
+
+	var names []string
+	explicit := map[string]string{}
+	for _, sp := range specs {
+		name, ver, err := parsePkgSpec(sp)
+		if err != nil {
+			return err
+		}
+		seen := false
+		for _, n := range names {
+			if n == name {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			names = append(names, name)
+		}
+		if ver != "" {
+			explicit[name] = ver
+		}
+	}
+
+	rootAbs, err := filepath.Abs(*root)
+	if err != nil {
+		return err
+	}
+	entry, confDir, err := resolveConfig(*config)
+	if err != nil {
+		return err
+	}
+
+	// Repo access comes from the generated stream, same source apply uses.
+	genOut, err := runLuaScript("generate.lua", []string{entry, "--inplace"}, confDir)
+	if err != nil {
+		return fmt.Errorf("generate: %w", err)
+	}
+	var af actionsFile
+	if err := json.Unmarshal([]byte(genOut), &af); err != nil {
+		return fmt.Errorf("parse generate output: %w", err)
+	}
+	mirror, branches, repoType, localRepos, err := reposFromStream(af)
+	if err != nil {
+		return err
+	}
+
+	// version per package: explicit @ver > current-gen manifest pin >
+	// floating latest. Everything not answered by the manifest joins a
+	// scratch config layer (#20 semantics throughout): explicit @ver
+	// becomes a version pin, so the lock output always carries the full
+	// checksum/repo/arch records the fetch needs, and a version the repo
+	// does not carry fails loudly at lock time.
+	type want struct{ name, version string }
+	var layer []want
+	pins := map[string]pkgPin{}
+	man, err := currentManifest(rootAbs)
+	if err != nil {
+		return err
+	}
+	for _, n := range names {
+		if man != nil && explicit[n] == "" {
+			if p := man.Packages[n]; p.Version != "" {
+				pins[n] = p
+				continue
+			}
+		}
+		layer = append(layer, want{n, explicit[n]})
+	}
+
+	if len(layer) > 0 {
+		tmp, err := os.MkdirTemp("", "kodos-shell-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(tmp)
+		indexes, err := streamIndexes(mirror, branches, repoType, localRepos, tmp)
+		if err != nil {
+			return err
+		}
+		// The normal lock with the unresolved names appended as that layer
+		// (layers append package lists): both backends, the closure
+		// solver, and #20 pins all ride along. Generation 0: the output
+		// is parsed in memory, never staged.
+		layerPath := filepath.Join(tmp, "shell-layer.lua")
+		var b strings.Builder
+		b.WriteString("return { packages = {")
+		for _, w := range layer {
+			fmt.Fprintf(&b, "{ repo = \"base\", name = %q", w.name)
+			if w.version != "" {
+				fmt.Fprintf(&b, ", version = %q", w.version)
+			}
+			b.WriteString(" },")
+		}
+		b.WriteString("} }")
+		if err := os.WriteFile(layerPath, []byte(b.String()), 0o600); err != nil {
+			return err
+		}
+		apkAbs := ""
+		if abs, err := filepath.Abs(*apkBin); err == nil && lexists(abs) {
+			apkAbs = abs
+		} else if p, err := exec.LookPath(*apkBin); err == nil && filepath.IsAbs(p) {
+			apkAbs = p
+		}
+		if apkAbs != "" {
+			os.Setenv("KODOS_APK", apkAbs)
+			defer os.Unsetenv("KODOS_APK")
+		}
+		lockArgs := append([]string{"0"}, indexes...)
+		lockArgs = append(lockArgs, "--", entry, layerPath)
+		lockOut, err := runLuaScript("lockfile.lua", lockArgs, confDir)
+		if err != nil {
+			return fmt.Errorf("lock: %w", err)
+		}
+		var lm metadata
+		if err := json.Unmarshal([]byte(lockOut), &lm); err != nil {
+			return fmt.Errorf("parse lock output: %w", err)
+		}
+		for _, w := range layer {
+			if lm.Packages[w.name].Version == "" {
+				return fmt.Errorf("shell: %s resolved to nothing in the repo indexes", w.name)
+			}
+			pins[w.name] = lm.Packages[w.name]
+		}
+	}
+
+	vers := map[string]string{}
+	for n, p := range pins {
+		vers[n] = p.Version
+	}
+
+	// Fetch the missing store entries through the normal fetch path —
+	// fetch-only: the entries land in the store but no generation
+	// references them, so the live system is unchanged (a warm store just
+	// makes the next shell instant, mirroring nix store reuse).
+	e := &executor{
+		s:        &system{chroot: rootAbs},
+		meta:     &metadata{SchemaVersion: 1, Distro: af.Distro, Packages: pins},
+		arch:     "x86_64",
+		mirror:   mirror,
+		branches: branches,
+	}
+	for _, lr := range localRepos {
+		e.localRepos = append(e.localRepos,
+			struct{ name, url, hostSrc string }{lr.name, lr.url, lr.src})
+	}
+	if err := e.fetchMissing(vers); err != nil {
+		return err
+	}
+
+	// PATH-first exec: cwd/HOME unchanged, no wrapper beyond resolving
+	// $SHELL. The command itself resolves through the mutated PATH, so
+	// store packages can run each other.
+	bins := shellBinDirs(filepath.Join(rootAbs, "kod", "store"), names, vers)
+	os.Setenv("PATH", strings.Join(append(bins, os.Getenv("PATH")), string(os.PathListSeparator)))
+
+	argv := fs.Args()
+	if len(argv) == 0 {
+		sh := os.Getenv("SHELL")
+		if sh == "" {
+			sh = "/bin/sh"
+		}
+		argv = []string{sh}
+	}
+	prog, err := exec.LookPath(argv[0])
+	if err != nil {
+		return fmt.Errorf("shell: %s not found on the store+system PATH (missing dependency? add -p <pkg>)", argv[0])
+	}
+	if err := syscall.Exec(prog, argv, os.Environ()); err != nil {
+		return fmt.Errorf("shell: exec %s: %w", prog, err)
+	}
+	return nil // unreachable: exec replaces the process
+}
