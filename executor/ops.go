@@ -722,6 +722,8 @@ func (e *executor) formatPartition(act map[string]any) error {
 // freshly formatted partition (an existing btrfs skips the whole op via the
 // blkid guard above). default_subvol makes root=UUID at boot mount the "/"
 // subvolume without any rootflags kopt.
+// ponytail: subvols appear only at fresh mkfs; adding one to an existing
+// btrfs fs needs a mount+create diff pass before that use-case matters.
 func createSubvolumes(part string, act map[string]any) error {
 	raw, _ := act["subvols"].([]any)
 	if len(raw) == 0 {
