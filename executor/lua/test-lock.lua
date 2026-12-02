@@ -110,4 +110,35 @@ assert(dout:find('"dummy": {', 1, true), "dummy not in lock output")
 assert(dout:find('"version": "1.0-r0"', 1, true), "dummy version not 1.0-r0")
 print("PASS: local repo lock (dummy 1.0-r0 pinned from vm/repo)")
 
+-- ====== #20: exact-version pins ({repo, name, version}) ======
+local f_pin = assert(io.open("_scratch_pin.lua", "w"))
+f_pin:write('return { packages = { { repo = "base", name = "dummy", version = "1.0-r0" } } }')
+f_pin:close()
+local pt, pok = run("0 " .. vmrepo .. " " .. IDX[1] .. " " .. IDX[2]
+                    .. " -- system.lua _scratch_pin.lua")
+os.remove("_scratch_pin.lua")
+assert(pok, "exact-pin lock failed:\n" .. pt)
+assert(pt:find('"dummy": {', 1, true) and pt:find('"version": "1.0-r0"', 1, true),
+       "exact pin must lock the named version")
+
+local f_badpin = assert(io.open("_scratch_pin.lua", "w"))
+f_badpin:write('return { packages = { { repo = "base", name = "dummy", version = "9.9-r9" } } }')
+f_badpin:close()
+local perr, pbad
+if os.getenv("KODOS_INPROCESS") == "1" then
+    local ok, e = pcall(kodos_run, "lockfile.lua",
+        "0", vmrepo, IDX[1], IDX[2], "--", "system.lua", "_scratch_pin.lua")
+    perr = ok and "" or tostring(e)
+    pbad = ok
+else
+    local h = assert(io.popen((os.getenv("KODOS_LUA_CMD") or "lua") .. " lockfile.lua 0 " .. vmrepo .. " "
+                              .. IDX[1] .. " " .. IDX[2] .. " -- system.lua _scratch_pin.lua 2>&1"))
+    perr = h:read("*a")
+    pbad = h:close()
+end
+os.remove("_scratch_pin.lua")
+assert(not pbad, "pin absent from index snapshots must abort the lock")
+assert(perr:find("pin dummy=9.9-r9 not in index snapshots", 1, true))
+print("PASS: exact-version pins (honored + fail-loud on missing pin)")
+
 print("PASS: version lock (" .. n .. " pkgs pinned, deterministic, strict)")

@@ -100,6 +100,34 @@ if #serrs > 0 then
 end
 local backend = resolve.backend_for(conf)
 
+-- ====== exact-version pins (#20) ======
+-- {repo, name, version} entries pin the lock to that exact version:
+-- fail-loud everywhere, no silent slide, and repos that cannot be locked
+-- offline (aur/flatpak) refuse the pin instead of ignoring it. name+repo
+-- is the unique fingerprint of package entries in a merged config
+-- (partitions and users carry a name but no repo).
+local pinset = {}
+local function walk(t)
+    for _, v in pairs(t) do
+        if type(v) == "table" then
+            if type(v.name) == "string" and type(v.repo) == "string" then
+                if type(v.version) == "string" then
+                    if v.repo == "base" then
+                        pinset[v.name] = v.version -- layering: last write wins
+                    else
+                        io.stderr:write(("LOCK ERROR: version pins not supported for repo=%s (%s)\n")
+                                        :format(v.repo, v.name))
+                        os.exit(1)
+                    end
+                end
+            else
+                walk(v)
+            end
+        end
+    end
+end
+walk(conf)
+
 -- resolve + lock every distro package name
 local names, dropped = resolve.install_set(conf, backend)
 local missing, locked = 0, {}
@@ -110,6 +138,22 @@ for _, n in ipairs(names) do
         missing = missing + 1
     else
         locked[n] = { version = rec.version, checksum = rec.checksum }
+    end
+end
+
+-- apk path: swap the pinned version in BEFORE the name=version request
+-- list is built; apk --simulate honors those requests and resolves deps
+-- against the pinned set, so closure consistency stays apk's job.
+if not archMode then
+    for n, want in pairs(pinset) do
+        if locked[n] then
+            local chc = allrec[n .. "|" .. want]
+            if not chc then
+                io.stderr:write(("LOCK ERROR: pin %s=%s not in index snapshots\n"):format(n, want))
+                os.exit(1)
+            end
+            locked[n] = { version = want, checksum = chc }
+        end
     end
 end
 
@@ -129,6 +173,15 @@ if archMode then
         os.exit(1)
     end
     locked = res
+    -- arch sync DBs carry only the current version per package: a pin is
+    -- an assertion that the repo still ships exactly that version.
+    for n, want in pairs(pinset) do
+        if locked[n] and locked[n].version ~= want then
+            io.stderr:write(("LOCK ERROR: arch index carries %s=%s but config pins %s=%s\n")
+                            :format(n, locked[n].version, n, want))
+            os.exit(1)
+        end
+    end
 else
 local apkbin = os.getenv("KODOS_APK") or "../../vm/apk-tools-static"
 if not io.open(apkbin) then
