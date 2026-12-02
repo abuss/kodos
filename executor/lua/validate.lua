@@ -21,6 +21,8 @@ local function check(v, spec, path, errs)
                 err("tagged package entry needs a name")
             elseif type(v.repo) ~= "string" or v.repo == "" then
                 err("tagged package entry needs a repo")
+            elseif v.version ~= nil and type(v.version) ~= "string" then
+                err("tagged package version must be a string")
             end
         elseif spec == "str_or_false" then
             if type(v) ~= "string" and v ~= false then
