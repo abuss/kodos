@@ -5,39 +5,6 @@
 -- specific lives in the backend (backends/alpine.lua).
 
 -- ==================================================================
--- LOCAL HELPERS (self-contained; no require())
--- ==================================================================
-
-local function extend(...)
-    local out = {}
-    for _, t in ipairs({ ... }) do
-        for _, v in ipairs(t) do out[#out + 1] = v end
-    end
-    return out
-end
-
--- tagged package list: { repo = "base", name = "openssh" }
-local function base(...)
-    local out = {}
-    for _, n in ipairs({ ... }) do out[#out + 1] = { repo = "base", name = n } end
-    return out
-end
-
--- flatpak app list: { repo = "flatpak", name = "org.gimp.GIMP" }
-local function flatpak(...)
-    local out = {}
-    for _, n in ipairs({ ... }) do out[#out + 1] = { repo = "flatpak", name = n } end
-    return out
-end
-
--- AUR package list: { repo = "aur", name = "package-name" }
-local function aur(...)
-    local out = {}
-    for _, n in ipairs({ ... }) do out[#out + 1] = { repo = "aur", name = n } end
-    return out
-end
-
--- ==================================================================
 -- OPERATING SYSTEM CONFIGURATION (System Layer)
 -- ==================================================================
 
@@ -46,13 +13,9 @@ return {
     -- The type picks the backend: backends/arch.lua (repo_types.arch).
     repos = {
         base = {
-            type = "arch",
-            mirror = "https://mirror.rackspace.com/archlinux",
-        },
-        -- AUR packages require explicit repos.aur configuration.
-        aur = {
-            type = "aur",
-            helper = "yay",
+            type = "apk",
+            mirror = "https://dl-cdn.alpinelinux.org/alpine/v3.24",
+            branches = { "main", "community" },
         },
     },
 
@@ -128,8 +91,7 @@ return {
         keyboard_layout = { layout = "us" },
         console_keymap = "us",
         locale = {
-            default = "en_CA.UTF-8",
-            extra = { "en_US.UTF-8", "en_GB.UTF-8" }
+            default = "en_US.UTF-8"
         },
         serial_console = false,               -- true = getty on the kernel console tty
         -- (VMs via qemu -nographic need this)
@@ -196,12 +158,9 @@ return {
 
             -- ====== USER ENVIRONMENT (home layer) ======
             environment = {
-                packages = extend(
-                    base("neovim", "helix", "emacs", "zsh", "bash", "git",
-                        "lazygit", "node", "python3", "fzf", "ripgrep", "fd",
-                        "alacritty", "foot", "syncthing"),
-                    aur("visual-studio-code-bin", "quickemu", "megasync-bin")
-                ),
+                packages = base("neovim", "helix", "emacs", "zsh", "bash",
+                    "git", "lazygit", "node", "python3", "fzf", "ripgrep",
+                    "fd", "alacritty", "foot", "syncthing"),
 
                 config = {
                     git = {
@@ -273,28 +232,6 @@ return {
         },
     },
 
-    -- ====== DESKTOP (display manager and enabled desktops) ======
-    desktop = {
-        display_manager = "cosmic-greeter",
-        desktops = {
-            gnome = {
-                enable = true,
-                extra_packages = {
-                    { repo = "base", name = "gnome-tweaks" },
-                    { repo = "base", name = "gnome-connections" }
-                }
-            },
-            cosmic = {
-                enable = true
-                -- session packages (cosmic-session, cosmic-greeter,
-                -- cosmic-osk) are backend-owned: desktops.cosmic pulls
-                -- the set automatically (was hand-listed here)
-            },
-            -- plasma = { enable = true } with display_manager = "sddm"
-            -- pulls the full KDE session set the same way
-        }
-    },
-
     -- ====== SYSTEM PACKAGES (canonical names; backend maps/drops) ======
     -- Entries known to be unavailable on Alpine are simply not listed:
     -- vivaldi, brave, megasync, rslsync, glow, tldr, duf, ghostty.
@@ -310,9 +247,6 @@ return {
             "podman-compose", "distrobox"),
         base("alacritty", "foot", "wezterm"),
         base("openssh", "tailscale", "iw"),
-        -- wifi regulatory.db (cfg80211 warning without it) + early CPU
-        -- microcode (install_bootloader places it in the initramfs)
-        base("wireless-regdb", "intel-ucode"),
         base("networkmanager"), -- DE is machine-layer material (COSMIC), not a system default
         base("font-noto", "font-noto-emoji", "font-dejavu",
             "font-liberation", "font-fira-code")

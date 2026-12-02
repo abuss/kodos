@@ -1,5 +1,10 @@
 -- test-validate.lua — the schema must accept the real configs (base and
 -- layered) and catch seeded typos/type errors. Run: lua test-validate.lua
+
+-- #36: kodos injects these via lua/prelude.lua; bare host-lua sets them.
+local k = require("kodos")
+base, flatpak, aur, extend = k.base, k.flatpak, k.aur, k.extend
+
 local resolve = require("resolve")
 local validate = require("validate")
 

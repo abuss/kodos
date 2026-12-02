@@ -1,6 +1,10 @@
 -- test-equivalence.lua — prove the monolithic and modular forms describe
 -- the same system config. Run: lua test-equivalence.lua (from this dir)
 
+-- #36: kodos injects these via lua/prelude.lua; bare host-lua sets them.
+local k = require("kodos")
+base, flatpak, aur, extend = k.base, k.flatpak, k.aur, k.extend
+
 local function load_modular()
     package.loaded["kodos"] = nil
     package.loaded["home"] = nil
