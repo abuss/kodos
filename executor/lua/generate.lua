@@ -86,12 +86,30 @@ for _, dn in ipairs(dnames) do
             swaps[#swaps + 1] = { part = part, point = "none", fs = "swap",
                                   options = "sw", pass = 0 }
         else
-            act("format", { partition = part, filesystem = p.filesystem })
+            -- btrfs subvolumes (spike #35): declared subvols are created by
+            -- the format op right after mkfs; default_subvol is where "/"
+            -- (and thus root=UUID at boot) lands.
+            local subvols, dflt = {}, nil
+            if p.subvol then subvols[#subvols + 1] = p.subvol; dflt = p.subvol end
+            for _, s in ipairs(p.subvolumes or {}) do subvols[#subvols + 1] = s.name end
+            act("format", { partition = part, filesystem = p.filesystem,
+                subvols = #subvols > 0 and subvols or nil,
+                default_subvol = dflt })
             if p.mountpoint then
+                local opts = p.options or "defaults"
+                if p.subvol and not opts:find("subvol") then
+                    opts = "subvol=/" .. p.subvol .. "," .. opts
+                end
                 mounts[#mounts + 1] = { part = part, point = p.mountpoint,
-                    fs = p.filesystem, options = p.options or "defaults",
+                    fs = p.filesystem, options = opts,
                     pass = p.check == false and 0
                            or (p.mountpoint == "/" and 1 or 2) }
+            end
+            for _, s in ipairs(p.subvolumes or {}) do
+                mounts[#mounts + 1] = { part = part, point = s.mountpoint,
+                    fs = p.filesystem,
+                    options = "subvol=/" .. s.name .. (s.options and "," .. s.options or ""),
+                    pass = s.check == false and 0 or 2 }
             end
         end
     end

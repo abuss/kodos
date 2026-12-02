@@ -354,6 +354,32 @@ assert(pos(ar, '"runlevel": "getty"'))
 assert(not ar:find("/etc/inittab", 1, true),
        "systemd backend must never render the OpenRC inittab")
 assert(pos(ar, '"linux-firmware"') and pos(ar, '"base"'))
+
+-- ====== btrfs subvolumes (#35): one partition, @ + @home mounts ======
+local f_bt = assert(io.open("_scratch_btrfs.lua", "w"))
+f_bt:write([[
+return {
+    repos = { base = { type = "arch", mirror = "https://geo.mirror.pkgbuild.com",
+                       branches = { "core", "extra" } } },
+    boot = { bootloader = { type = "grub", efi = true, timeout = 5 } },
+    system = { host_name = "btrt", timezone = "UTC",
+               locale = { default = "C.UTF-8" } },
+    generations = { storage = "store", root = "/kod", keep = 5 },
+    storage = { devices = { disk0 = { device = "/dev/nbd0", type = "gpt", efi = true,
+        partitions = {
+            { name = "root", size = "100%", type = "linux", filesystem = "btrfs",
+              mountpoint = "/", subvol = "@", options = "compress=zstd",
+              subvolumes = { { name = "@home", mountpoint = "/home" } } } } } } },
+}
+]])
+f_bt:close()
+local bt = run("_scratch_btrfs.lua")
+assert(pos(bt, '"filesystem": "btrfs"'))
+assert(pos(bt, '"subvols"') and pos(bt, '"default_subvol"'),
+       "format must carry declared subvols + the root default subvol")
+assert(pos(bt, "subvol=/@,compress=zstd"), "root mount takes its own subvol")
+assert(pos(bt, "subvol=/@home"), "subvolume gets its own mount AND fstab entry")
+os.remove("_scratch_btrfs.lua")
 os.remove("_scratch_arch.lua")
 
 -- ====== arch install media: standalone bare-metal config ======

@@ -47,6 +47,7 @@ command -v mkfs.ext4 >/dev/null || MISSING="$MISSING e2fsprogs"
 # busybox blkid/mount lack the util-linux interfaces the executor uses;
 # lsblk is the sentinel (no busybox applet for it)
 command -v lsblk     >/dev/null || MISSING="$MISSING util-linux"
+command -v mkfs.btrfs >/dev/null || MISSING="$MISSING btrfs-progs"
 if [ -n "$MISSING" ]; then
     echo "installing from payload repo + mirror:$MISSING"
     apk add --allow-untrusted \

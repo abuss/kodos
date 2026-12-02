@@ -20,7 +20,7 @@ DISK=$VMDIR/arch-disk.qcow2
 # repo-local VM root: NEVER inside the host's own live storage (see run.sh)
 MNT=$VMDIR/mnt-arch
 NBD=/dev/nbd0
-ARCH_LUA=$REPO/vm/arch-config.lua
+ARCH_LUA=${ARCH_LUA:-$REPO/vm/arch-config.lua}
 
 FRESH=0
 if [ "${1:-}" = fresh ]; then FRESH=1; fi
@@ -30,7 +30,7 @@ if [ "$(id -u)" -ne 0 ]; then
     # the in-guest phases are a plain ssh client: they need no root here
     case "$PHASE" in
         guest|guest-file) ;;
-        *) exec sudo "$0" "$@" ;;
+        *) exec sudo env ARCH_LUA="$ARCH_LUA" "$0" "$@" ;;
     esac
 fi
 if [ "$FRESH" = 1 ]; then rm -f "$DISK"; fi

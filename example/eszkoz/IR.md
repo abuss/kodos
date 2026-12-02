@@ -43,7 +43,7 @@ mechanism.
 | # | op | fields | fed by | notes |
 |---|----|--------|--------|-------|
 | 1 | `partition_disk` | `device`, `table`, `efi`, `partitions[]`: `{index, name, size, type}` | `storage.devices` | skip if table already present; executor parses sizes ("512MB"/"64GB"/"100%"; "100%" = remainder minus later explicit sizes when not last) |
-| 2 | `format` | `partition`, `filesystem` | partitions | skip if a filesystem exists |
+| 2 | `format` | `partition`, `filesystem`, optional `subvols[]`, `default_subvol` (btrfs) | partitions | skip if a filesystem exists; btrfs: `mkfs.btrfs -f` then create `subvols`, `set-default default_subvol` (so root=UUID boots the "/" subvol with no rootflags kopt); subvols appear only on fresh mkfs |
 | 3 | `create_swap` | `partition` | swap partitions | `mkswap` |
 | 4 | `mount` | `partition`, `point`, `options`, optional `filesystem` (pseudo fs, e.g. `tmpfs /tmp`) | partitions with `mountpoint`, plus the shared `/tmp` tmpfs | emitted shortest-path-first so `/` mounts first; `filesystem` adds `-t` for devices blkid cannot type |
 | 5 | `copy_tree` | `name`, `src` (absolute host dir), `dst` (target-rooted absolute path) | `repositories.<n>.src` (local repo entries) | copies src INTO chroot-mapped dst: dirs 0755, files 0644, symlinks verbatim; idempotent (overwrite); **emitted AFTER the mounts and immediately before `configure_repos`**: both write into the target root, so a bootstrap stream that emitted them before the storage ops would have their output covered by the root mount (live-VM paste round 2026-11-14); the repo tree must exist before apk resolves it |

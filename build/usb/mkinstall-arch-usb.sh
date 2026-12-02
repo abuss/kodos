@@ -80,7 +80,7 @@ EOF
 # executor's storage ops). They are never installed on the Arch target.
 stage_live_apks() {
     mkdir -p "$OUT/repo/x86_64"
-    for pk in parted util-linux e2fsprogs; do
+    for pk in parted util-linux e2fsprogs btrfs-progs; do
         pv=$(awk -v p="$pk" '$0=="P:"p{f=1} f&&/^V:/{print substr($0,3); exit}' \
             "$CACHE/main-324.apkindex")
         [ -n "$pv" ] || { echo "ERROR: $pk missing from Alpine index snapshot" >&2; exit 1; }
