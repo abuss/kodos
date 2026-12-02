@@ -708,9 +708,44 @@ func (e *executor) formatPartition(act map[string]any) error {
 		return run("mkfs.ext4", "-q", part)
 	case "vfat":
 		return run("mkfs.vfat", "-F", "32", part)
+	case "btrfs":
+		if err := run("mkfs.btrfs", "-f", "-q", part); err != nil {
+			return err
+		}
+		return createSubvolumes(part, act)
 	default:
 		return fmt.Errorf("format: unsupported filesystem %q", fs)
 	}
+}
+
+// createSubvolumes materializes config-declared btrfs subvolumes on a
+// freshly formatted partition (an existing btrfs skips the whole op via the
+// blkid guard above). default_subvol makes root=UUID at boot mount the "/"
+// subvolume without any rootflags kopt.
+func createSubvolumes(part string, act map[string]any) error {
+	raw, _ := act["subvols"].([]any)
+	if len(raw) == 0 {
+		return nil
+	}
+	dir, err := os.MkdirTemp("", "kodos-subvol")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(dir)
+	if err := run("mount", part, dir); err != nil {
+		return err
+	}
+	defer run("umount", dir)
+	for _, v := range raw {
+		name, _ := v.(string)
+		if err := run("btrfs", "subvolume", "create", filepath.Join(dir, name)); err != nil {
+			return err
+		}
+	}
+	if dflt, _ := act["default_subvol"].(string); dflt != "" {
+		return run("btrfs", "subvolume", "set-default", filepath.Join(dir, dflt))
+	}
+	return nil
 }
 
 // existingBlocksFormat: does the filesystem blkid found on the partition

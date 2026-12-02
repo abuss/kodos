@@ -161,6 +161,15 @@ M.schema = {
                 mountpoint = { optional = "string" },
                 options = { optional = "string" },
                 check = { optional = "bool" },
+                -- btrfs (spike #35): subvol = the subvolume this partition
+                -- entry itself mounts from; subvolumes = additional mounts
+                -- of the same partition, each from a named subvolume.
+                subvol = { optional = "string" },
+                subvolumes = { optional = { array_of = { record = {
+                    name = "string", mountpoint = "string",
+                    options = { optional = "string" },
+                    check = { optional = "bool" },
+                } } } },
             } } },
         } } } } },
 
