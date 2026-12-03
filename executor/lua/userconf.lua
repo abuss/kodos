@@ -28,9 +28,29 @@ if not user and next(seed) == nil then
 end
 user = user or {}
 
+-- The seed is the SYSTEM config's users.<name>.environment: a superset
+-- shape (config/services/dotfiles there are the system home layer, consumed
+-- by system apply, never by us — we only read packages/files/repos). Its
+-- aur/flatpak entries are admin-authored and can't install at user level
+-- yet: skip them with a note rather than failing the whole user profile.
 local merged = {}
-if user.packages ~= nil then merged.packages = user.packages
-else merged.packages = seed.packages end
+if user.packages ~= nil then
+    merged.packages = user.packages
+else
+    merged.packages = {}
+    local skipped = {}
+    for _, p in ipairs(seed.packages or {}) do
+        if type(p) == "table" and (p.repo == "aur" or p.repo == "flatpak") then
+            skipped[#skipped + 1] = p.repo .. ":" .. tostring(p.name)
+        else
+            merged.packages[#merged.packages + 1] = p
+        end
+    end
+    if #skipped > 0 then
+        io.stderr:write("USER NOTE: skipped seeded packages not installable at user level yet: "
+            .. table.concat(skipped, ", ") .. "\n")
+    end
+end
 
 merged.files = {}
 for k, v in pairs(seed.files or {}) do merged.files[k] = v end
@@ -82,13 +102,20 @@ for k, v in pairs(user.repos or {}) do
     merged.repos[k] = v
 end
 
-local validation = {}
-for k, v in pairs(seed) do validation[k] = v end
-for k, v in pairs(user) do validation[k] = v end
-validation.packages = merged.packages
-if next(merged.files) ~= nil then validation.files = merged.files else validation.files = nil end
-if next(merged.repos) ~= nil then validation.repos = merged.repos else validation.repos = nil end
-local errs = validate.validateUser(validation)
+-- Validate what we consume: the merged packages/files/repos triple (covers
+-- user AND seed content), plus a top-level unknown-key check on the raw
+-- USER config (typos there stay loud; the seed is governed by the system
+-- schema and its extra keys are simply not ours).
+local errs = {}
+for k in pairs(user) do
+    if k ~= "packages" and k ~= "files" and k ~= "repos" then
+        errs[#errs + 1] = "$." .. k .. ": unknown key (typo?)"
+    end
+end
+local validation = { packages = merged.packages }
+if next(merged.files) ~= nil then validation.files = merged.files end
+if next(merged.repos) ~= nil then validation.repos = merged.repos end
+for _, e in ipairs(validate.validateUser(validation)) do errs[#errs + 1] = e end
 if #errs > 0 then
     for _, e in ipairs(errs) do io.stderr:write("SCHEMA ERROR: " .. e .. "\n") end
     os.exit(1)

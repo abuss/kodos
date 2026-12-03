@@ -91,6 +91,31 @@ for _, repo in ipairs({ "aur", "flatpak" }) do
         "SCHEMA ERROR: $.packages[1]: aur/flatpak packages are system-level for now")
 end
 
+-- Real system seed shape (odin's /etc/kodos/config.lua): the environment is
+-- a superset — config/services/dotfiles belong to the system home layer —
+-- and its packages may carry aur entries. Neither may break userconf; aur
+-- seed entries are skipped from the merged list.
+out = run([[{
+  users = { alice = { environment = {
+    packages = { { repo = "base", name = "sl" }, { repo = "aur", name = "quickemu" } },
+    config = { git = { user = { name = "A" } } },
+    services = { syncthing = { enabled = true } },
+    dotfiles = "some/dotfiles/repo"
+  } } }
+}]])
+assert(out:find('"name": "sl"', 1, true), "seed base packages lost from system-shape environment")
+assert(not out:find('quickemu', 1, true), "aur seed package not skipped")
+assert(not out:find('"config"', 1, true) and not out:find('"services"', 1, true)
+    and not out:find('"dotfiles"', 1, true), "system home-layer seed keys leaked into user profile")
+
+out = run([[{
+  users = { alice = { environment = {
+    packages = { { repo = "aur", name = "only-aur" } },
+    services = { x = {} }
+  } } }
+}]], [[{ packages = { { repo = "base", name = "user-pkg" } } }]])
+assert(out:find('"name": "user-pkg"', 1, true), "system-shape seed broke user-declared packages")
+
 must_fail("{}", nil,
     "USER ERROR: no user config () and no users.alice.environment seed")
 
