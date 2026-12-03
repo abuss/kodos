@@ -107,7 +107,10 @@ func userApply(args []string) error {
 		return err
 	}
 
-	repoNames := make([]string, 0, len(localRepos))
+	// "base" is generate.lua's hardcoded name for the machine's remote
+	// repo, so it is reserved even when no system local repo uses it.
+	repoNames := make([]string, 0, len(localRepos)+1)
+	repoNames = append(repoNames, "base")
 	for _, repo := range localRepos {
 		repoNames = append(repoNames, repo.name)
 	}
@@ -115,7 +118,13 @@ func userApply(args []string) error {
 	if err != nil {
 		return err
 	}
-	userEntry := *config
+	// absolute: runLuaScript chdirs to the embedded lua dir, so the path
+	// handed to userconf.lua's dofile must not be relative (same reason
+	// resolveConfig absolves the system config path).
+	userEntry, err := filepath.Abs(*config)
+	if err != nil {
+		return err
+	}
 	if _, err := os.Stat(userEntry); err != nil {
 		if !os.IsNotExist(err) || *config != filepath.Join(home, ".config", "kodos", "config.lua") {
 			return fmt.Errorf("config not found: %s", userEntry)
@@ -197,6 +206,14 @@ func userApply(args []string) error {
 		for _, lr := range localRepos {
 			url := "file://" + lr.src
 			x.localRepos = append(x.localRepos, struct{ name, url, hostSrc string }{lr.name, url, lr.src})
+		}
+		// user-declared local (src) repos must participate in the fetch
+		// too: a package that locks from a user extra repo with src has
+		// its .apk only under that src dir, never on the system mirror.
+		for _, r := range uc.Repos {
+			if r.src != "" {
+				x.localRepos = append(x.localRepos, struct{ name, url, hostSrc string }{r.name, "file://" + r.src, r.src})
+			}
 		}
 		if err := x.fetchMissing(fetchVers); err != nil {
 			return err
@@ -653,6 +670,8 @@ func userPruneGenerations(genRoot string, keep int, protect []int) error {
 	return nil
 }
 
+// ponytail: remote (mirror+branches) user repos are lock-only for fetch;
+// per-pin repo URLs land when user-level AUR follow-up needs them
 func userIndexes(extra []userRepo, tmp string) ([]string, error) {
 	var out []string
 	for _, repo := range extra {
@@ -765,14 +784,4 @@ func planFarm(oldFiles, newFiles []string, state map[string]linkState) []farmAct
 	})
 
 	return actions
-}
-
-// userKodosDir returns the user-level Kodos configuration directory,
-// $HOME/.kodos, or an error if HOME is not set.
-func userKodosDir() (string, error) {
-	home := os.Getenv("HOME")
-	if home == "" {
-		return "", fmt.Errorf("user: HOME is not set")
-	}
-	return filepath.Join(home, ".kodos"), nil
 }

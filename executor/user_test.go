@@ -363,6 +363,149 @@ func TestUserApplySystemLocalRepoWinsConflict(t *testing.T) {
 	}
 }
 
+// TestUserApplyUserLocalRepoFetch drives userApply end-to-end, offline:
+// the SYSTEM config has NO local repos and its mirror serves only index
+// files (every .apk URL 404s). dummy exists only in the USER's src extra
+// repo. Before the fix, x.localRepos came only from the system config, so
+// the fetch walked the mirror and failed; the pin line must prove the user
+// src repo participates in the FETCH path, not just the lock.
+func TestUserApplyUserLocalRepoFetch(t *testing.T) {
+	apkTools, err := filepath.Abs(filepath.Join("..", "vm", "apk-tools-static"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(apkTools); err != nil {
+		t.Skipf("offline fixture unavailable: %v", err)
+	}
+	t.Setenv("KODOS_APK", apkTools)
+	t.Setenv("HOME", t.TempDir())
+
+	backendPkgs := []string{"alpine-base", "dbus", "e2fsprogs", "efibootmgr",
+		"grub", "grub-efi", "linux-firmware", "linux-lts", "mkinitfs",
+		"musl-locales", "musl-locales-lang", "openrc", "tzdata"}
+	user := t.TempDir()
+	userArch := filepath.Join(user, "x86_64")
+	if err := os.MkdirAll(userArch, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// a real src repo: .apk files next to the index, that is what the
+	// fetch path opens
+	apks := []string{writeApkFixture(t, userArch, "dummy", "1.0-r0")}
+	for _, p := range backendPkgs {
+		apks = append(apks, writeApkFixture(t, userArch, p, "1.0-r0"))
+	}
+	runApkIndex(t, apkTools, filepath.Join(userArch, "APKINDEX.tar.gz"), apks)
+
+	// The system mirror serves ONLY the APKINDEX (no dummy in it, no
+	// .apk files at all): every package must be fetched through the
+	// user's src repo.
+	mirrorIdx := filepath.Join(t.TempDir(), "mirror-index.tar.gz")
+	runApkIndex(t, apkTools, mirrorIdx, apks[1:])
+	mirrorBlob, err := os.ReadFile(mirrorIdx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "APKINDEX") {
+			w.Write(mirrorBlob)
+			return
+		}
+		http.Error(w, "not found", http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	sysCfg := filepath.Join(t.TempDir(), "config.lua")
+	sysLua := fmt.Sprintf(`return { repos = { base = { type = "apk", mirror = %q, branches = { "main" } } }, system = { host_name = "test", locale = { default = "en_US.UTF-8" } }, boot = { bootloader = { type = "grub", efi = true, timeout = 10 } }, storage = { devices = { unused = { device = "/dev/null", type = "gpt", partitions = { { name = "u", size = "1G", type = "8300", filesystem = "ext4" } } } } }, generations = { storage = "store", root = "/kod" }, packages = {} }`, srv.URL+"/v3.24")
+	if err := os.WriteFile(sysCfg, []byte(sysLua), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := userSystemConfigPath
+	userSystemConfigPath = sysCfg
+	t.Cleanup(func() { userSystemConfigPath = old })
+
+	usrCfg := filepath.Join(t.TempDir(), "config.lua")
+	usrLua := fmt.Sprintf(`return { packages = { { repo = "base", name = "dummy" } }, repos = { extra = { type = "apk", mirror = "unused", src = %q } } }`, user)
+	if err := os.WriteFile(usrCfg, []byte(usrLua), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	oldOut := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	err = userApply([]string{"-config", usrCfg})
+	w.Close()
+	os.Stdout = oldOut
+	if err != nil {
+		t.Fatalf("userApply: %v", err)
+	}
+	out, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "pin dummy 1.0-r0") {
+		t.Fatalf("user-only package did not pin; printed:\n%s", out)
+	}
+}
+
+// TestUserApplyRejectsBaseRepoName: generate.lua hardcodes the machine's
+// remote repo as repos.base, so a user config redefining it would silently
+// shadow the system repo. The append-only guard's name list must include
+// "base", not just the system local repo names.
+func TestUserApplyRejectsBaseRepoName(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	system := filepath.Join(t.TempDir(), "config.lua")
+	valid := `return { repos = { base = { type = "apk", mirror = "file://unused", branches = { "main" } } }, system = { host_name = "test", locale = { default = "en_US.UTF-8" } }, boot = { bootloader = { type = "grub", efi = true, timeout = 10 } }, storage = { devices = { unused = { device = "/dev/null", type = "gpt", partitions = { { name = "u", size = "1G", type = "8300", filesystem = "ext4" } } } } }, generations = { storage = "store", root = "/kod" }, packages = {} }`
+	if err := os.WriteFile(system, []byte(valid), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := userSystemConfigPath
+	userSystemConfigPath = system
+	t.Cleanup(func() { userSystemConfigPath = old })
+
+	usrCfg := filepath.Join(t.TempDir(), "config.lua")
+	usrLua := `return { packages = {}, repos = { base = { type = "apk", mirror = "file://unused", branches = { "main" } } } }`
+	if err := os.WriteFile(usrCfg, []byte(usrLua), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := userApply([]string{"-config", usrCfg})
+	if err == nil || !strings.Contains(err.Error(), "repos are append-only: cannot redefine base") {
+		t.Fatalf("error = %v, want cannot-redefine-base", err)
+	}
+}
+
+// TestUserApplyRelativeConfig pins that -config is made absolute before
+// userconf.lua runs: runLuaScript chdirs to the embedded lua dir, so a
+// relative path that os.Stat accepted against cwd would silently miss the
+// dofile and fall through to a seed-only apply.
+func TestUserApplyRelativeConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	system := filepath.Join(t.TempDir(), "config.lua")
+	valid := `return { repos = { base = { type = "apk", mirror = "file://unused", branches = { "main" } } }, system = { host_name = "test", locale = { default = "en_US.UTF-8" } }, boot = { bootloader = { type = "grub", efi = true, timeout = 10 } }, storage = { devices = { unused = { device = "/dev/null", type = "gpt", partitions = { { name = "u", size = "1G", type = "8300", filesystem = "ext4" } } } } }, generations = { storage = "store", root = "/kod" }, packages = {} }`
+	if err := os.WriteFile(system, []byte(valid), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := userSystemConfigPath
+	userSystemConfigPath = system
+	t.Cleanup(func() { userSystemConfigPath = old })
+
+	dir := t.TempDir()
+	// deliberately broken lua: applying it must fail loudly, proving the
+	// file was actually loaded through the relative -config path
+	if err := os.WriteFile(filepath.Join(dir, "config.lua"), []byte("return {{{ not lua"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	err := userApply([]string{"-config", "config.lua"})
+	if err == nil || strings.Contains(err.Error(), "no user config") {
+		t.Fatalf("relative -config silently skipped the user config: err = %v", err)
+	}
+}
+
 func TestUserApplyNoConfigNoSeed(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -380,11 +523,11 @@ func TestUserApplyNoConfigNoSeed(t *testing.T) {
 	}
 }
 
-func TestUserKodosDirHomeUnset(t *testing.T) {
+func TestUserApplyHomeUnset(t *testing.T) {
 	t.Setenv("HOME", "")
-	_, err := userKodosDir()
+	err := userApply(nil)
 	if err == nil || err.Error() != "user: HOME is not set" {
-		t.Fatalf("userKodosDir error = %v", err)
+		t.Fatalf("userApply error = %v", err)
 	}
 }
 
