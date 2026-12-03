@@ -306,9 +306,14 @@ func cmdShell(args []string) error {
 	// $SHELL. The command itself resolves through the mutated PATH, so
 	// store packages can run each other.
 	bins := shellBinDirs(systemStore, storePath, names, vers)
-	os.Setenv("PATH", strings.Join(append(bins, os.Getenv("PATH")), string(os.PathListSeparator)))
+	return execWithBinDirs(bins, fs.Args())
+}
 
-	argv := fs.Args()
+// execWithBinDirs prepends bins to PATH and execs argv — $SHELL (fallback
+// /bin/sh) when argv is empty. The exec tail kodos shell and kodos user
+// shell share: PATH-first LookPath, then syscall.Exec in place.
+func execWithBinDirs(bins []string, argv []string) error {
+	os.Setenv("PATH", strings.Join(append(bins, os.Getenv("PATH")), string(os.PathListSeparator)))
 	if len(argv) == 0 {
 		sh := os.Getenv("SHELL")
 		if sh == "" {

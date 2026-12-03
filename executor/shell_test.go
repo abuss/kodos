@@ -1,11 +1,49 @@
 package main
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// TestExecWithBinDirs re-runs the test binary as a child: the happy path
+// ends in syscall.Exec, which replaces the process, so it can only be
+// observed from outside. The child calls execWithBinDirs with a fake store
+// dir on PATH and a fake binary inside it; the script's own output proves
+// both the PATH prefix and that LookPath resolved into the store dir.
+func TestExecWithBinDirs(t *testing.T) {
+	if os.Getenv("KODOS_EXEC_CHILD") != "" {
+		if err := execWithBinDirs([]string{os.Getenv("KODOS_EXEC_BINDIR")}, []string{"fakebin"}); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return // unreachable: exec replaces the process
+	}
+	dir := t.TempDir()
+	script := filepath.Join(dir, "fakebin")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho hit:$PATH\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestExecWithBinDirs$")
+	cmd.Env = append(os.Environ(), "KODOS_EXEC_CHILD=1", "KODOS_EXEC_BINDIR="+dir, "PATH=/usr/bin")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("child: %v\n%s", err, out)
+	}
+	if want := "hit:" + dir + ":/usr/bin"; strings.TrimSpace(string(out)) != want {
+		t.Errorf("child output = %q; want %q", strings.TrimSpace(string(out)), want)
+	}
+
+	// in-process: a command LookPath cannot find must return an error
+	// instead of exec'ing (t.Setenv restores PATH afterwards)
+	t.Setenv("PATH", dir)
+	if err := execWithBinDirs(nil, []string{"no-such-command-xyz"}); err == nil {
+		t.Error("unknown command must return an error")
+	}
+}
 
 func TestParsePkgSpec(t *testing.T) {
 	for _, tc := range []struct{ in, name, ver string }{

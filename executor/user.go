@@ -63,7 +63,7 @@ func cmdUser(args []string) error {
 	case "rollback":
 		return userRollback(args[1:])
 	case "shell":
-		return fmt.Errorf("user shell: not implemented")
+		return userShell(args[1:])
 	default:
 		return fmt.Errorf("unknown user command: %s", args[0])
 	}
@@ -426,6 +426,48 @@ func userRollback(args []string) error {
 		fmt.Printf("rollback: (no current) -> generation %d\n", target)
 	}
 	return nil
+}
+
+// userShell runs the whole user profile: the current generation's store
+// packages first on PATH, then exec (default $SHELL). Reads only ~/.kodos —
+// no system config, no resolution.
+func userShell(args []string) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fmt.Errorf("user: HOME is not set")
+	}
+	// Go's flag stops at the first positional, so a bare command or
+	// everything after -- becomes argv, like kodos shell.
+	fs := flag.NewFlagSet("user shell", flag.ContinueOnError)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	userStore := shellStorePath(os.Geteuid(), "", os.Getenv("XDG_CACHE_HOME"), home)
+	bins, err := userShellPlan(home, userStore)
+	if err != nil {
+		return err
+	}
+	return execWithBinDirs(bins, fs.Args())
+}
+
+// userShellPlan lists the store bin dirs for the current user generation's
+// manifest pins (two-store lookup, system store first per package). BROKEN
+// or absent alias and an unreadable generation.json all return a named
+// error pointing at kodos user apply — nothing is guessed.
+func userShellPlan(home, userStore string) ([]string, error) {
+	genRoot := filepath.Join(home, ".kodos", "generation")
+	cur, why := currentGeneration(home, genRoot)
+	if cur < 0 {
+		if why == "" {
+			return nil, fmt.Errorf("user shell: no current user generation (run kodos user apply)")
+		}
+		return nil, fmt.Errorf("user shell: %s (run kodos user apply)", why)
+	}
+	meta, err := loadMetadata(filepath.Join(genRoot, strconv.Itoa(cur), "generation.json"))
+	if err != nil {
+		return nil, fmt.Errorf("user shell: generation %d manifest is missing or corrupt (run kodos user apply): %v", cur, err)
+	}
+	return userBinDirs(userSystemStore, userStore, meta.Packages), nil
 }
 
 // activateFarm manages the ~/.kodos home farm. old and new hold farm-relative

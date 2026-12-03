@@ -1109,3 +1109,59 @@ func TestUserRollbackPreviousSkipsUnreadable(t *testing.T) {
 		t.Errorf("refused explicit rollback touched the alias: %q", target)
 	}
 }
+
+// TestUserShellPlan pins the user shell manifest contract: a BROKEN or absent
+// current alias, or an unreadable generation.json, yields a named error that
+// points at kodos user apply (nothing is guessed); the happy path returns the
+// two-store bin dirs for the manifest pins (the userBinDirs lookup).
+func TestUserShellPlan(t *testing.T) {
+	home := t.TempDir()
+	genRoot := filepath.Join(home, ".kodos", "generation")
+	userStore := filepath.Join(home, ".cache", "kodos", "store")
+
+	// never applied: absent alias is an error that names kodos user apply
+	if _, err := userShellPlan(home, userStore); err == nil || !strings.Contains(err.Error(), "kodos user apply") {
+		t.Errorf("no alias: got %v; want error naming kodos user apply", err)
+	}
+
+	writeUserGen(t, genRoot, 3, map[string]pkgPin{"sl": {Version: "5.05-6"}}, nil)
+	if err := os.Symlink("3", filepath.Join(genRoot, "current")); err != nil {
+		t.Fatal(err)
+	}
+	bindir := filepath.Join(userStore, "sl", "5.05-6", "usr", "bin")
+	if err := os.MkdirAll(bindir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bins, err := userShellPlan(home, userStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bins) != 1 || bins[0] != bindir {
+		t.Errorf("bins = %v; want [%s]", bins, bindir)
+	}
+
+	// BROKEN alias: same named-error contract
+	if err := os.Remove(filepath.Join(genRoot, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("9", filepath.Join(genRoot, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := userShellPlan(home, userStore); err == nil || !strings.Contains(err.Error(), "kodos user apply") {
+		t.Errorf("broken alias: got %v; want error naming kodos user apply", err)
+	}
+
+	// current alias resolves but generation.json is corrupt: named error
+	if err := os.Remove(filepath.Join(genRoot, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("3", filepath.Join(genRoot, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(genRoot, "3", "generation.json"), []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := userShellPlan(home, userStore); err == nil || !strings.Contains(err.Error(), "kodos user apply") {
+		t.Errorf("corrupt manifest: got %v; want error naming kodos user apply", err)
+	}
+}

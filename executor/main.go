@@ -86,6 +86,10 @@ usage: kodos <command> [flags]
         resolve the user environment from system seed plus user config, lock it
         against system repo indexes followed by user repos, fetch what is
         missing, and stamp + activate a generation in ~/.kodos
+  user shell [-- cmd args...]
+        run cmd with the current user generation's store packages first on
+        PATH (default $SHELL); reads only ~/.kodos, and a broken or absent
+        current generation is an error naming kodos user apply
   shell -p PKG[@VER] [-p ...] [-config DIR|FILE.lua] [-- cmd args...]
         ephemeral per-package shell (nix-shell equivalent): put those store
         packages first on PATH and exec cmd (default $SHELL); missing ones
