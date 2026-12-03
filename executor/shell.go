@@ -81,7 +81,7 @@ func shellBinDirs(systemStore, userStore string, names []string, vers map[string
 // same generation.json exec/status read), or nil on a machine that has
 // never activated a generation — there everything floats.
 func currentManifest(chroot string) (*metadata, error) {
-	n, why := currentGeneration(chroot)
+	n, why := currentGeneration(chroot, filepath.Join(chroot, "kod", "generation"))
 	if n < 0 {
 		if why != "" {
 			return nil, fmt.Errorf("shell: %s", why)

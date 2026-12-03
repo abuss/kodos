@@ -28,13 +28,15 @@ import (
 	"strings"
 )
 
-// currentGeneration resolves <chroot>/kod/generation/current exactly the way
+// currentGeneration resolves genDir/current exactly the way
 // create_generation/prune do (filepath.Base + %d scan). n >= 0 only when the
 // alias is present, parses, AND its target directory really exists; broken
 // and absent aliases both give n < 0, with why naming the problem ("" when
 // there simply is no alias yet — a machine that never applied).
-func currentGeneration(chroot string) (n int, why string) {
-	link := filepath.Join(chroot, "kod", "generation", "current")
+// An absolute link target is resolved against chroot; a relative target
+// is resolved against genDir.
+func currentGeneration(chroot, genDir string) (n int, why string) {
+	link := filepath.Join(genDir, "current")
 	target, err := os.Readlink(link)
 	if err != nil {
 		return -1, "" // absent: nothing has been activated yet
@@ -44,7 +46,14 @@ func currentGeneration(chroot string) (n int, why string) {
 	if convErr != nil {
 		return -1, fmt.Sprintf("BROKEN: current alias target %q is not a generation number", target)
 	}
-	if !isRealDir(filepath.Join(chroot, strings.TrimPrefix(target, "/"))) {
+	// Resolve absolute targets against chroot, relative targets against genDir
+	var targetPath string
+	if strings.HasPrefix(target, "/") {
+		targetPath = filepath.Join(chroot, strings.TrimPrefix(target, "/"))
+	} else {
+		targetPath = filepath.Join(genDir, target)
+	}
+	if !isRealDir(targetPath) {
 		return -1, fmt.Sprintf("BROKEN: current alias points at %s, which does not exist", target)
 	}
 	return got, ""
@@ -150,7 +159,7 @@ func statusTo(w io.Writer, chroot string) error {
 		return err
 	}
 	s := &system{chroot: rootAbs}
-	cur, why := currentGeneration(rootAbs)
+	cur, why := currentGeneration(rootAbs, filepath.Join(rootAbs, "kod", "generation"))
 	switch {
 	case why != "":
 		// Deliberately not echoed here: the error returned below is the single
@@ -273,7 +282,7 @@ func rollback(chroot string, n *int, apkBin string) error {
 	if len(gens) == 0 {
 		return fmt.Errorf("no generations under %s", filepath.Join(rootAbs, "kod", "generation"))
 	}
-	cur, why := currentGeneration(rootAbs)
+	cur, why := currentGeneration(rootAbs, filepath.Join(rootAbs, "kod", "generation"))
 	// Runnable predicate: used by the nil-case walk to skip stranded generations.
 	runnableFn := func(g int) bool {
 		return checkGenRunnable(s.genDir(g), g, s.Distro) == nil
