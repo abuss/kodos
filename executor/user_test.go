@@ -484,8 +484,9 @@ func TestActivateFarm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(refused) != 2 || refused[0] != ".gitconfig" || refused[1] != ".bashrc" {
-		t.Fatalf("refused = %v, want [.gitconfig .bashrc]", refused)
+	// planFarm sorts actions by rel, so refusals come back sorted
+	if len(refused) != 2 || refused[0] != ".bashrc" || refused[1] != ".gitconfig" {
+		t.Fatalf("refused = %v, want [.bashrc .gitconfig]", refused)
 	}
 
 	if b, _ := os.ReadFile(filepath.Join(home, ".gitconfig")); string(b) != "foreign\n" {
@@ -576,6 +577,12 @@ func TestUserPruneGenerations(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(genRoot, "keepme"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// non-canonical numeric lookalikes are not generation candidates
+	for _, junk := range []string{"07", "-3"} {
+		if err := os.MkdirAll(filepath.Join(genRoot, junk), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := os.Symlink("7", filepath.Join(genRoot, "current")); err != nil {
 		t.Fatal(err)
 	}
@@ -592,6 +599,11 @@ func TestUserPruneGenerations(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(genRoot, "keepme")); err != nil {
 		t.Errorf("non-numeric entry removed: %v", err)
+	}
+	for _, junk := range []string{"07", "-3"} {
+		if _, err := os.Stat(filepath.Join(genRoot, junk)); err != nil {
+			t.Errorf("non-canonical dir %s removed: %v", junk, err)
+		}
 	}
 
 	// protect list keeps a generation outside the window (broken-alias target)
@@ -648,7 +660,6 @@ func TestUserApplyStampActivateFarm(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CACHE_HOME", "")
-	t.Cleanup(func() { t.Setenv("HOME", home) })
 
 	// mirror stage: dummy fixture (with a usr/bin entry) + the backend
 	// packages lockfile.lua demands, served over http like a real mirror.
@@ -820,5 +831,37 @@ func TestUserApplyStampActivateFarm(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(k, "generation", strconv.Itoa(n))); err != nil {
 			t.Errorf("generation %d missing after 3 applies: %v", n, err)
 		}
+	}
+
+	// self-heal: hand-deleting the aliased generation must not break the
+	// next apply (old-home walk treats IsNotExist as "nothing to age out")
+	if err := os.RemoveAll(filepath.Join(k, "generation", "2")); err != nil {
+		t.Fatal(err)
+	}
+	out, err = runUserApplyProc(t, "-config", userPath)
+	if err != nil {
+		t.Fatalf("apply after deleted gen dir failed: %v\noutput:\n%s", err, out)
+	}
+	// nextGeneration numbers from the surviving dirs, so the deleted slot 2
+	// is recreated; what matters is that apply succeeded and re-aliased.
+	if target, _ := os.Readlink(filepath.Join(k, "generation", "current")); target != "2" {
+		t.Errorf("alias after self-heal apply = %q, want 2", target)
+	}
+	if b, err := os.ReadFile(filepath.Join(home, ".greeting")); err != nil || string(b) != "hi from kodos\n" {
+		t.Errorf("farm link broken after self-heal: %q %v", b, err)
+	}
+}
+
+func TestEnvironmentLine(t *testing.T) {
+	if got := environmentLine(nil); got != "export PATH=\"$PATH\"\n" {
+		// an empty PATH element means "." in POSIX shells: never emit one
+		t.Errorf("no dirs: got %q", got)
+	}
+	if got := environmentLine([]string{}); got != "export PATH=\"$PATH\"\n" {
+		t.Errorf("empty slice: got %q", got)
+	}
+	got := environmentLine([]string{"/a/bin", "/b/bin"})
+	if want := "export PATH=\"/a/bin:/b/bin:$PATH\"\n"; got != want {
+		t.Errorf("two dirs: got %q, want %q", got, want)
 	}
 }

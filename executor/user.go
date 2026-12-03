@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -248,17 +247,24 @@ func userApply(args []string) error {
 	if oldGen != "" {
 		oldHome := filepath.Join(genRoot, oldGen, "home")
 		paths, err := walkTree(oldHome)
-		if err != nil {
+		if err != nil && !os.IsNotExist(err) {
 			return err
 		}
+		// old generation dir gone (hand-deleted): nothing to age out, self-heal.
 		for _, p := range paths {
 			oldFiles = append(oldFiles, strings.TrimPrefix(p, oldHome+"/"))
 		}
 	}
-	if err := os.Remove(current); err != nil && !os.IsNotExist(err) {
+	// Atomic alias flip: symlink to a temp name, rename over current
+	// (Remove-then-Symlink leaves a dangling window).
+	tmpLink := current + ".new"
+	if err := os.Remove(tmpLink); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	if err := os.Symlink(strconv.Itoa(n), current); err != nil {
+	if err := os.Symlink(strconv.Itoa(n), tmpLink); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpLink, current); err != nil {
 		return err
 	}
 
@@ -271,7 +277,7 @@ func userApply(args []string) error {
 	}
 
 	if err := os.WriteFile(filepath.Join(home, ".kodos", "environment"),
-		[]byte(fmt.Sprintf("export PATH=\"%s:$PATH\"\n", strings.Join(userBinDirs(systemStore, userStore, pins), ":"))), 0644); err != nil {
+		[]byte(environmentLine(userBinDirs(systemStore, userStore, pins))), 0644); err != nil {
 		return err
 	}
 
@@ -296,41 +302,42 @@ func userApply(args []string) error {
 // <path>.kodosnew and the relative name is returned in refused.
 func activateFarm(home string, genDir string, old, new []string) (refused []string, err error) {
 	current := filepath.Join(home, ".kodos", "generation", "current")
-	isManaged := func(path string) bool {
-		target, err := os.Readlink(path)
-		if err != nil {
-			return false
-		}
-		return strings.HasPrefix(target, filepath.Join(home, ".kodos", "generation")+"/")
-	}
-	for _, rel := range new {
-		path := filepath.Join(home, rel)
-		_, statErr := os.Lstat(path)
-		switch {
-		case statErr == nil && isManaged(path):
-			continue // the current alias flipped, so a managed link already resolves to the new content
-		case statErr == nil:
-			refused = append(refused, rel)
-			if err := cowCopy(filepath.Join(genDir, rel), path+".kodosnew"); err != nil {
-				return refused, err
-			}
-		case os.IsNotExist(statErr):
-			if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-				return nil, err
-			}
-			if err := os.Symlink(filepath.Join(current, "home", rel), path); err != nil && !errors.Is(err, os.ErrExist) {
-				return nil, err
-			}
-		default:
-			return nil, statErr
-		}
-	}
-	for _, rel := range old {
-		if slices.Contains(new, rel) {
+	genPrefix := filepath.Join(home, ".kodos", "generation") + "/"
+	state := make(map[string]linkState, len(old)+len(new))
+	for _, rel := range append(append([]string{}, old...), new...) {
+		if _, seen := state[rel]; seen {
 			continue
 		}
 		path := filepath.Join(home, rel)
-		if isManaged(path) {
+		if _, statErr := os.Lstat(path); statErr != nil {
+			if os.IsNotExist(statErr) {
+				state[rel] = linkAbsent
+				continue
+			}
+			return nil, statErr
+		}
+		if target, rerr := os.Readlink(path); rerr == nil && strings.HasPrefix(target, genPrefix) {
+			state[rel] = linkManaged
+		} else {
+			state[rel] = linkForeign
+		}
+	}
+	for _, a := range planFarm(old, new, state) {
+		path := filepath.Join(home, a.rel)
+		switch a.op {
+		case farmLink:
+			if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+				return nil, err
+			}
+			if err := os.Symlink(filepath.Join(current, "home", a.rel), path); err != nil && !errors.Is(err, os.ErrExist) {
+				return nil, err
+			}
+		case farmRefuse:
+			refused = append(refused, a.rel)
+			if err := cowCopy(filepath.Join(genDir, a.rel), path+".kodosnew"); err != nil {
+				return refused, err
+			}
+		case farmUnlink:
 			if err := os.Remove(path); err != nil {
 				return nil, err
 			}
@@ -364,6 +371,17 @@ func userBinDirs(systemStore, userStore string, pins map[string]pkgPin) []string
 	return dirs
 }
 
+// environmentLine renders ~/.kodos/environment. With no store bin dirs the
+// line must not emit a leading colon: an empty PATH element means "." in
+// POSIX shells.
+func environmentLine(dirs []string) string {
+	prefix := ""
+	if len(dirs) > 0 {
+		prefix = strings.Join(dirs, ":") + ":"
+	}
+	return fmt.Sprintf("export PATH=\"%s$PATH\"\n", prefix)
+}
+
 func shellStore(systemStore, userStore, name, version string) string {
 	if isRealDir(filepath.Join(systemStore, name, version)) {
 		return systemStore
@@ -382,8 +400,8 @@ func userPruneGenerations(genRoot string, keep int, protect []int) error {
 	}
 	for _, e := range entries {
 		g, err := strconv.Atoi(e.Name())
-		if err != nil || !e.IsDir() {
-			continue // aliases and junk are never pruned
+		if err != nil || g < 0 || !e.IsDir() || e.Name() != strconv.Itoa(g) {
+			continue // aliases, junk and non-canonical names are never pruned
 		}
 		gens = append(gens, g)
 	}
