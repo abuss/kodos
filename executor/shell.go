@@ -26,6 +26,51 @@ import (
 	"syscall"
 )
 
+type pkgWant struct{ name, version string }
+
+// lockWants resolves package names through a scratch config layer.
+func lockWants(entry, confDir string, indexes []string, wants []pkgWant) (map[string]pkgPin, error) {
+	tmp, err := os.MkdirTemp("", "kodos-lock-wants-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmp)
+
+	layerPath := filepath.Join(tmp, "lock-wants.lua")
+	var b strings.Builder
+	b.WriteString("return { packages = {")
+	for _, w := range wants {
+		fmt.Fprintf(&b, "{ repo = %q, name = %q", "base", w.name)
+		if w.version != "" {
+			fmt.Fprintf(&b, ", version = %q", w.version)
+		}
+		b.WriteString(" },")
+	}
+	b.WriteString("} }")
+	if err := os.WriteFile(layerPath, []byte(b.String()), 0o600); err != nil {
+		return nil, err
+	}
+
+	lockArgs := append([]string{"0"}, indexes...)
+	lockArgs = append(lockArgs, "--", entry, layerPath)
+	lockOut, err := runLuaScript("lockfile.lua", lockArgs, confDir)
+	if err != nil {
+		return nil, fmt.Errorf("lock: %w", err)
+	}
+	var lm metadata
+	if err := json.Unmarshal([]byte(lockOut), &lm); err != nil {
+		return nil, fmt.Errorf("parse lock output: %w", err)
+	}
+	pins := make(map[string]pkgPin, len(wants))
+	for _, w := range wants {
+		if lm.Packages[w.name].Version == "" {
+			return nil, fmt.Errorf("shell: %s resolved to nothing in the repo indexes", w.name)
+		}
+		pins[w.name] = lm.Packages[w.name]
+	}
+	return pins, nil
+}
+
 // parsePkgSpec splits one -p argument: name or name@version ('@' appears
 // in neither package names nor apk/arch versions, so the split is safe).
 func parsePkgSpec(s string) (name, version string, err error) {
@@ -169,8 +214,7 @@ func cmdShell(args []string) error {
 	// becomes a version pin, so the lock output always carries the full
 	// checksum/repo/arch records the fetch needs, and a version the repo
 	// does not carry fails loudly at lock time.
-	type want struct{ name, version string }
-	var layer []want
+	var layer []pkgWant
 	pins := map[string]pkgPin{}
 	man, err := currentManifest(rootAbs)
 	if err != nil {
@@ -183,7 +227,7 @@ func cmdShell(args []string) error {
 				continue
 			}
 		}
-		layer = append(layer, want{n, explicit[n]})
+		layer = append(layer, pkgWant{n, explicit[n]})
 	}
 
 	if len(layer) > 0 {
@@ -196,24 +240,6 @@ func cmdShell(args []string) error {
 		if err != nil {
 			return err
 		}
-		// The normal lock with the unresolved names appended as that layer
-		// (layers append package lists): both backends, the closure
-		// solver, and #20 pins all ride along. Generation 0: the output
-		// is parsed in memory, never staged.
-		layerPath := filepath.Join(tmp, "shell-layer.lua")
-		var b strings.Builder
-		b.WriteString("return { packages = {")
-		for _, w := range layer {
-			fmt.Fprintf(&b, "{ repo = \"base\", name = %q", w.name)
-			if w.version != "" {
-				fmt.Fprintf(&b, ", version = %q", w.version)
-			}
-			b.WriteString(" },")
-		}
-		b.WriteString("} }")
-		if err := os.WriteFile(layerPath, []byte(b.String()), 0o600); err != nil {
-			return err
-		}
 		apkAbs := ""
 		if abs, err := filepath.Abs(*apkBin); err == nil && lexists(abs) {
 			apkAbs = abs
@@ -224,21 +250,12 @@ func cmdShell(args []string) error {
 			os.Setenv("KODOS_APK", apkAbs)
 			defer os.Unsetenv("KODOS_APK")
 		}
-		lockArgs := append([]string{"0"}, indexes...)
-		lockArgs = append(lockArgs, "--", entry, layerPath)
-		lockOut, err := runLuaScript("lockfile.lua", lockArgs, confDir)
+		locked, err := lockWants(entry, confDir, indexes, layer)
 		if err != nil {
-			return fmt.Errorf("lock: %w", err)
+			return err
 		}
-		var lm metadata
-		if err := json.Unmarshal([]byte(lockOut), &lm); err != nil {
-			return fmt.Errorf("parse lock output: %w", err)
-		}
-		for _, w := range layer {
-			if lm.Packages[w.name].Version == "" {
-				return fmt.Errorf("shell: %s resolved to nothing in the repo indexes", w.name)
-			}
-			pins[w.name] = lm.Packages[w.name]
+		for name, pin := range locked {
+			pins[name] = pin
 		}
 	}
 

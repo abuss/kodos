@@ -1,11 +1,189 @@
 package main
 
 import (
+	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 )
+
+var userSystemConfigPath = "/etc/kodos/config.lua"
+
+type userRepo struct {
+	name, repoType, mirror, src string
+	branches                    []string
+}
+
+type userPackage struct {
+	Repo    string `json:"repo"`
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+type userFile struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+	Mode    string `json:"mode"`
+}
+
+type userConfig struct {
+	Packages []userPackage       `json:"packages"`
+	Files    map[string]userFile `json:"files"`
+	Repos    []userRepo          `json:"-"`
+}
+
+type userRepoJSON struct {
+	Name     string   `json:"name"`
+	Type     string   `json:"type"`
+	Mirror   string   `json:"mirror"`
+	Branches []string `json:"branches"`
+	Src      string   `json:"src"`
+}
+
+func cmdUser(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("usage: kodos user <apply|status|rollback|shell>")
+	}
+	switch args[0] {
+	case "apply":
+		return userApply(args[1:])
+	case "status", "rollback", "shell":
+		return fmt.Errorf("user %s: not implemented", args[0])
+	default:
+		return fmt.Errorf("unknown user command: %s", args[0])
+	}
+}
+
+func userApply(args []string) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fmt.Errorf("user: HOME is not set")
+	}
+	fs := flag.NewFlagSet("user apply", flag.ContinueOnError)
+	config := fs.String("config", filepath.Join(home, ".config", "kodos", "config.lua"), "user config file")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if len(fs.Args()) != 0 {
+		return fmt.Errorf("user apply: unexpected argument: %s", fs.Args()[0])
+	}
+	if _, err := userKodosDir(); err != nil {
+		return err
+	}
+
+	systemEntry, systemDir, err := resolveConfig(userSystemConfigPath)
+	if err != nil {
+		return err
+	}
+	genOut, err := runLuaScript("generate.lua", []string{systemEntry, "--inplace"}, systemDir)
+	if err != nil {
+		return fmt.Errorf("generate: %w", err)
+	}
+	var af actionsFile
+	if err := json.Unmarshal([]byte(genOut), &af); err != nil {
+		return fmt.Errorf("parse generate output: %w", err)
+	}
+	mirror, branches, repoType, localRepos, err := reposFromStream(af)
+	if err != nil {
+		return err
+	}
+
+	repoNames := make([]string, 0, len(localRepos))
+	for _, repo := range localRepos {
+		repoNames = append(repoNames, repo.name)
+	}
+	repoNamesJSON, err := json.Marshal(repoNames)
+	if err != nil {
+		return err
+	}
+	userEntry := *config
+	if _, err := os.Stat(userEntry); err != nil {
+		if !os.IsNotExist(err) || *config != filepath.Join(home, ".config", "kodos", "config.lua") {
+			return fmt.Errorf("config not found: %s", userEntry)
+		}
+		userEntry = ""
+	}
+	username := os.Getenv("USER")
+	if username == "" {
+		username = filepath.Base(home)
+	}
+	userOut, err := runLuaScript("userconf.lua", []string{systemEntry, userEntry, username, string(repoNamesJSON)}, systemDir)
+	if err != nil {
+		return fmt.Errorf("user config: %w", err)
+	}
+	var decoded struct {
+		Packages []userPackage       `json:"packages"`
+		Files    map[string]userFile `json:"files"`
+		Repos    []userRepoJSON      `json:"repos"`
+	}
+	if err := json.Unmarshal([]byte(userOut), &decoded); err != nil {
+		return fmt.Errorf("parse user config: %w", err)
+	}
+	uc := userConfig{Packages: decoded.Packages, Files: decoded.Files}
+	for _, repo := range decoded.Repos {
+		uc.Repos = append(uc.Repos, userRepo{name: repo.Name, repoType: repo.Type, mirror: repo.Mirror, branches: repo.Branches, src: repo.Src})
+	}
+
+	tmp, err := os.MkdirTemp("", "kodos-user-apply-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	indexes, err := streamIndexes(mirror, branches, repoType, localRepos, tmp)
+	if err != nil {
+		return err
+	}
+	extra, err := userIndexes(uc.Repos, tmp)
+	if err != nil {
+		return err
+	}
+	indexes = append(indexes, extra...)
+	wants := make([]pkgWant, 0, len(uc.Packages))
+	for _, pkg := range uc.Packages {
+		wants = append(wants, pkgWant{name: pkg.Name, version: pkg.Version})
+	}
+	pins, err := lockWants(systemEntry, systemDir, indexes, wants)
+	if err != nil {
+		return err
+	}
+	for _, pkg := range uc.Packages {
+		fmt.Printf("pin %s %s\n", pkg.Name, pins[pkg.Name].Version)
+	}
+	// Task 5: stamp+activate
+	return nil
+}
+
+func userIndexes(extra []userRepo, tmp string) ([]string, error) {
+	var out []string
+	for _, repo := range extra {
+		var indexes []string
+		var err error
+		switch repo.repoType {
+		case "arch":
+			base, branches := repo.mirror, repo.branches
+			if repo.src != "" {
+				// local arch repo: ALPM dir under the entry name, like streamIndexes
+				base, branches = "file://"+repo.src, []string{repo.name}
+			}
+			indexes, err = fetchArchIndexes(base, branches, "x86_64", tmp)
+		case "apk":
+			if repo.src != "" {
+				indexes, err = fetchIndexes("", nil, []localRepoRef{{name: repo.name, src: repo.src}}, tmp)
+			} else {
+				indexes, err = fetchIndexes(repo.mirror, repo.branches, nil, tmp)
+			}
+		default:
+			return nil, fmt.Errorf("apply: unsupported repo type %q", repo.repoType)
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, indexes...)
+	}
+	return out, nil
+}
 
 // linkState describes the state of a symlink in the farm.
 type linkState uint8

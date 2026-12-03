@@ -1,8 +1,12 @@
 package main
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -235,4 +239,149 @@ func TestCurrentGenerationBrokenTargetNotExist(t *testing.T) {
 	if why == "" {
 		t.Error("broken target (not exist): why should not be empty")
 	}
+}
+
+func TestUserIndexesOrder(t *testing.T) {
+	tmp := t.TempDir()
+	system := filepath.Join(tmp, "system")
+	user := filepath.Join(tmp, "user")
+	for _, repo := range []struct{ path, version string }{
+		{system, "1.0-r0"}, {user, "2.0-r0"},
+	} {
+		if err := os.MkdirAll(filepath.Join(repo.path, "x86_64"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		idx := "P:dummy\nV:" + repo.version + "\nC:sha256:x\n\n"
+		if err := os.WriteFile(filepath.Join(repo.path, "x86_64", "APKINDEX.tar.gz"), apkIndexTarGz(t, idx), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := userIndexes(nil, tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = got
+	got, err = userIndexes([]userRepo{{name: "user", repoType: "apk", src: user}}, tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != filepath.Join(user, "x86_64", "APKINDEX.tar.gz") {
+		t.Fatalf("userIndexes = %v", got)
+	}
+}
+
+func TestUserSystemRepoWinsConflict(t *testing.T) {
+	system := filepath.Clean(filepath.Join("..", "vm", "repo"))
+	if _, err := os.Stat(system); err != nil {
+		t.Skipf("offline fixture unavailable: %v", err)
+	}
+	apkTools, err := filepath.Abs(filepath.Join("..", "vm", "apk-tools-static"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KODOS_APK", apkTools)
+	user := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(user, "x86_64"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The user repo carries a conflicting dummy (must LOSE to the system
+	// fixture: system indexes come first, first index wins) plus the
+	// alpine-backend base/kernel/bootloader/locale packages the offline
+	// vm/repo fixture does not carry (their only source here is the user
+	// repo, which also proves extras resolve after the system ones).
+	// The index is assembled the way build/mkrepo.sh does it: unsigned
+	// .apk fixtures through the vendored static apk-tools (apk's own
+	// index reader rejects hand-rolled APKINDEX text).
+	backendPkgs := []string{"alpine-base", "dbus", "e2fsprogs", "efibootmgr",
+		"grub", "grub-efi", "linux-firmware", "linux-lts", "mkinitfs",
+		"musl-locales", "musl-locales-lang", "openrc", "tzdata"}
+	stage := t.TempDir()
+	names := append([]string{"dummy"}, backendPkgs...)
+	vers := map[string]string{"dummy": "9.9-r9"}
+	var apks []string
+	for _, name := range names {
+		v := vers[name]
+		if v == "" {
+			v = "1.0-r0"
+		}
+		apks = append(apks, writeApkFixture(t, stage, name, v))
+	}
+	indexOut := filepath.Join(user, "x86_64", "APKINDEX.tar.gz")
+	args := append([]string{"index", "--allow-untrusted", "--no-warnings", "-o", indexOut}, apks...)
+	cmd := exec.Command(apkTools, args...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("apk index: %v: %s", err, out)
+	}
+	indexes, err := userIndexes([]userRepo{{name: "user", repoType: "apk", src: user}}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexes = append([]string{filepath.Join(system, "x86_64", "APKINDEX.tar.gz")}, indexes...)
+	cfg := filepath.Join(t.TempDir(), "config.lua")
+	valid := `return { repos = { base = { type = "apk", mirror = "file://unused", branches = { "main" } } }, system = { host_name = "test", locale = { default = "en_US.UTF-8" } }, boot = { bootloader = { type = "grub", efi = true, timeout = 10 } }, storage = { devices = { unused = { device = "/dev/null", type = "gpt", partitions = { { name = "u", size = "1G", type = "8300", filesystem = "ext4" } } } } }, generations = { storage = "store", root = "/kod" }, packages = {} }`
+	if err := os.WriteFile(cfg, []byte(valid), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pins, err := lockWants(cfg, filepath.Dir(cfg), indexes, []pkgWant{{name: "dummy"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := pins["dummy"].Version; got != "1.0-r0" {
+		t.Fatalf("system fixture did not win: got %q", got)
+	}
+}
+
+func TestUserApplyNoConfigNoSeed(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	system := filepath.Join(t.TempDir(), "config.lua")
+	valid := `return { repos = { base = { type = "apk", mirror = "file://unused", branches = { "main" } } }, system = { host_name = "test", locale = { default = "en_US.UTF-8" } }, boot = { bootloader = { type = "grub", efi = true, timeout = 10 } }, storage = { devices = { unused = { device = "/dev/null", type = "gpt", partitions = { { name = "u", size = "1G", type = "8300", filesystem = "ext4" } } } } }, generations = { storage = "store", root = "/kod" }, packages = {} }`
+	if err := os.WriteFile(system, []byte(valid), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := userSystemConfigPath
+	userSystemConfigPath = system
+	t.Cleanup(func() { userSystemConfigPath = old })
+	err := userApply(nil)
+	if err == nil || !strings.Contains(err.Error(), "USER ERROR: no user config (") || !strings.Contains(err.Error(), ".environment seed") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestUserKodosDirHomeUnset(t *testing.T) {
+	t.Setenv("HOME", "")
+	_, err := userKodosDir()
+	if err == nil || err.Error() != "user: HOME is not set" {
+		t.Fatalf("userKodosDir error = %v", err)
+	}
+}
+
+// writeApkFixture writes an unsigned fixture .apk (tar.gz with .PKGINFO),
+// the same staging build/mkrepo.sh uses, and returns its path.
+func writeApkFixture(t *testing.T, dir, name, version string) string {
+	t.Helper()
+	path := filepath.Join(dir, name+"-"+version+".apk")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gz := gzip.NewWriter(f)
+	tw := tar.NewWriter(gz)
+	pkginfo := "pkgname = " + name + "\npkgver = " + version +
+		"\narch = x86_64\nsize = 4096\npkgdesc = kodos test fixture package" +
+		"\nurl = https://example.com\nbuilddate = 1700000000\npackager = kodos\n"
+	if err := tw.WriteHeader(&tar.Header{Name: ".PKGINFO", Mode: 0o644, Size: int64(len(pkginfo))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte(pkginfo)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
