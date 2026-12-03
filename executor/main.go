@@ -82,9 +82,10 @@ usage: kodos <command> [flags]
         list generations and the boot default
   rollback [N] [-root DIR]
         activate a previous generation (N omitted: previous bootable one)
-  user apply [-config FILE.lua]
+  user apply [-config FILE.lua] [-system FILE.lua]
         resolve the user environment from system seed plus user config, lock it
-        against system repo indexes followed by user repos, and print package pins
+        against system repo indexes followed by user repos, fetch what is
+        missing, and stamp + activate a generation in ~/.kodos
   shell -p PKG[@VER] [-p ...] [-config DIR|FILE.lua] [-- cmd args...]
         ephemeral per-package shell (nix-shell equivalent): put those store
         packages first on PATH and exec cmd (default $SHELL); missing ones

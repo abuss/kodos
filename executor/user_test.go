@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"compress/gzip"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -397,7 +399,7 @@ func runApkIndex(t *testing.T, apkTools, out string, apks []string) {
 
 // writeApkFixture writes an unsigned fixture .apk (tar.gz with .PKGINFO),
 // the same staging build/mkrepo.sh uses, and returns its path.
-func writeApkFixture(t *testing.T, dir, name, version string) string {
+func writeApkFixture(t *testing.T, dir, name, version string, contentPaths ...string) string {
 	t.Helper()
 	path := filepath.Join(dir, name+"-"+version+".apk")
 	f, err := os.Create(path)
@@ -416,6 +418,15 @@ func writeApkFixture(t *testing.T, dir, name, version string) string {
 	if _, err := tw.Write([]byte(pkginfo)); err != nil {
 		t.Fatal(err)
 	}
+	for _, p := range contentPaths {
+		body := "hi from kodos\n"
+		if err := tw.WriteHeader(&tar.Header{Name: p, Mode: 0o755, Size: int64(len(body))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := tw.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -423,4 +434,391 @@ func writeApkFixture(t *testing.T, dir, name, version string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// ====================================================================
+// Task 5: stamp + activate (generation, farm, environment, prune)
+// ====================================================================
+
+func TestActivateFarm(t *testing.T) {
+	home := t.TempDir()
+	genHome := filepath.Join(home, ".kodos", "generation", "1", "home")
+	for _, f := range []struct{ rel, body string }{
+		{".gitconfig", "desired\n"},
+		{".config/git/config", "desired2\n"},
+		{".profile", "p1\n"},
+		{".bashrc", "desired3\n"},
+		{".zprofile", "z\n"},
+	} {
+		p := filepath.Join(genHome, f.rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(f.body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// foreign regular file at a managed rel: must survive, content offered as .kodosnew
+	if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("foreign\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// foreign symlink: also refused, never replaced
+	if err := os.Symlink("/etc/passwd", filepath.Join(home, ".bashrc")); err != nil {
+		t.Fatal(err)
+	}
+	// pre-existing managed symlink (points under generation/): left alone
+	if err := os.Symlink(filepath.Join(genHome, ".profile"), filepath.Join(home, ".profile")); err != nil {
+		t.Fatal(err)
+	}
+	// stale managed link for a rel that dropped out of the config
+	if err := os.Symlink(filepath.Join(genHome, ".gone"), filepath.Join(home, ".gone")); err != nil {
+		t.Fatal(err)
+	}
+	// stale entry that went foreign in the meantime: must NOT be removed
+	if err := os.WriteFile(filepath.Join(home, ".keepme"), []byte("mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	newRels := []string{".gitconfig", ".profile", ".config/git/config", ".bashrc", ".zprofile"}
+	refused, err := activateFarm(home, genHome, []string{".gone", ".keepme"}, newRels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refused) != 2 || refused[0] != ".gitconfig" || refused[1] != ".bashrc" {
+		t.Fatalf("refused = %v, want [.gitconfig .bashrc]", refused)
+	}
+
+	if b, _ := os.ReadFile(filepath.Join(home, ".gitconfig")); string(b) != "foreign\n" {
+		t.Errorf("foreign file overwritten: %q", b)
+	}
+	if b, err := os.ReadFile(filepath.Join(home, ".gitconfig.kodosnew")); err != nil || string(b) != "desired\n" {
+		t.Errorf(".kodosnew = %q, err=%v", b, err)
+	}
+	if tgt, err := os.Readlink(filepath.Join(home, ".bashrc")); err != nil || tgt != "/etc/passwd" {
+		t.Errorf("foreign symlink replaced: %q %v", tgt, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(home, ".bashrc.kodosnew")); err != nil || string(b) != "desired3\n" {
+		t.Errorf("symlink .kodosnew = %q, err=%v", b, err)
+	}
+	// managed link kept as-is (still under the generation root)
+	if tgt, err := os.Readlink(filepath.Join(home, ".profile")); err != nil || tgt != filepath.Join(genHome, ".profile") {
+		t.Errorf("managed link touched: %q %v", tgt, err)
+	}
+	// absent rels become symlinks through the current alias
+	for _, rel := range []string{".zprofile", ".config/git/config"} {
+		tgt, err := os.Readlink(filepath.Join(home, rel))
+		want := filepath.Join(home, ".kodos", "generation", "current", "home", rel)
+		if err != nil || tgt != want {
+			t.Errorf("link %s = %q (err %v), want %q", rel, tgt, err, want)
+		}
+	}
+	// stale managed link removed; stale foreign kept
+	if _, err := os.Lstat(filepath.Join(home, ".gone")); !os.IsNotExist(err) {
+		t.Errorf("stale managed link not removed")
+	}
+	if b, err := os.ReadFile(filepath.Join(home, ".keepme")); err != nil || string(b) != "mine\n" {
+		t.Errorf("stale foreign entry disturbed: %q %v", b, err)
+	}
+
+	// idempotent re-activate: same refusals, foreign files untouched
+	refused, err = activateFarm(home, genHome, newRels, newRels)
+	if err != nil || len(refused) != 2 {
+		t.Fatalf("re-activate: refused=%v err=%v", refused, err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(home, ".gitconfig")); string(b) != "foreign\n" {
+		t.Errorf("re-activate overwrote foreign file: %q", b)
+	}
+}
+
+func TestUserBinDirsOrder(t *testing.T) {
+	tmp := t.TempDir()
+	userStore := filepath.Join(tmp, "userstore")
+	sysStore := filepath.Join(tmp, "sysstore")
+	for _, pkg := range []string{"sl", "zsh"} {
+		for _, sub := range []string{"usr/bin", "usr/local/bin"} {
+			if err := os.MkdirAll(filepath.Join(userStore, pkg, "1.0-r0", sub), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// warm system copy of sl (usr/bin only): that package resolves system-first
+	if err := os.MkdirAll(filepath.Join(sysStore, "sl", "1.0-r0", "usr/bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pins := map[string]pkgPin{
+		"zsh": {Version: "1.0-r0"},
+		"sl":  {Version: "1.0-r0"},
+	}
+	got := userBinDirs(sysStore, userStore, pins)
+	want := []string{
+		filepath.Join(sysStore, "sl", "1.0-r0", "usr/bin"),
+		filepath.Join(userStore, "zsh", "1.0-r0", "usr/bin"),
+		filepath.Join(userStore, "zsh", "1.0-r0", "usr/local/bin"),
+	}
+	if len(got) != len(want) {
+		t.Fatalf("dirs = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("dirs = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestUserPruneGenerations(t *testing.T) {
+	genRoot := filepath.Join(t.TempDir(), "generation")
+	for _, n := range []int{1, 2, 3, 4, 5, 6, 7} {
+		d := filepath.Join(genRoot, strconv.Itoa(n))
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(genRoot, "keepme"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("7", filepath.Join(genRoot, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if err := userPruneGenerations(genRoot, 5, []int{7}); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{2, 3, 4, 5, 6, 7} {
+		if _, err := os.Stat(filepath.Join(genRoot, strconv.Itoa(n))); err != nil {
+			t.Errorf("gen %d pruned: %v", n, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(genRoot, "1")); !os.IsNotExist(err) {
+		t.Errorf("gen 1 not pruned")
+	}
+	if _, err := os.Stat(filepath.Join(genRoot, "keepme")); err != nil {
+		t.Errorf("non-numeric entry removed: %v", err)
+	}
+
+	// protect list keeps a generation outside the window (broken-alias target)
+	if err := os.Remove(filepath.Join(genRoot, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("3", filepath.Join(genRoot, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if err := userPruneGenerations(genRoot, 2, []int{3}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(genRoot, "3")); err != nil {
+		t.Errorf("protected generation 3 pruned: %v", err)
+	}
+	for _, n := range []int{6, 7} {
+		if _, err := os.Stat(filepath.Join(genRoot, strconv.Itoa(n))); err != nil {
+			t.Errorf("window generation %d pruned: %v", n, err)
+		}
+	}
+	for _, n := range []int{2, 4, 5} {
+		if _, err := os.Stat(filepath.Join(genRoot, strconv.Itoa(n))); !os.IsNotExist(err) {
+			t.Errorf("gen %d not pruned", n)
+		}
+	}
+}
+
+// runUserApplyProc runs userApply in-process, capturing stdout.
+func runUserApplyProc(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	oldOut := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	err = userApply(args)
+	w.Close()
+	os.Stdout = oldOut
+	out, _ := io.ReadAll(r)
+	return string(out), err
+}
+
+func TestUserApplyStampActivateFarm(t *testing.T) {
+	apkTools, err := filepath.Abs(filepath.Join("..", "vm", "apk-tools-static"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(apkTools); err != nil {
+		t.Skipf("offline apk tool unavailable: %v", err)
+	}
+	t.Setenv("KODOS_APK", apkTools)
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Cleanup(func() { t.Setenv("HOME", home) })
+
+	// mirror stage: dummy fixture (with a usr/bin entry) + the backend
+	// packages lockfile.lua demands, served over http like a real mirror.
+	stage := t.TempDir()
+	backendPkgs := []string{"alpine-base", "dbus", "e2fsprogs", "efibootmgr",
+		"grub", "grub-efi", "linux-firmware", "linux-lts", "mkinitfs",
+		"musl-locales", "musl-locales-lang", "openrc", "tzdata"}
+	apks := []string{writeApkFixture(t, stage, "dummy", "1.0-r0", "usr/bin/dummy-hello")}
+	for _, p := range backendPkgs {
+		apks = append(apks, writeApkFixture(t, stage, p, "1.0-r0"))
+	}
+	runApkIndex(t, apkTools, filepath.Join(stage, "APKINDEX.tar.gz"), apks)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/main/") {
+			http.ServeFile(w, r, filepath.Join(stage, filepath.Base(r.URL.Path)))
+			return
+		}
+		http.Error(w, "not found", http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	sysCfg := filepath.Join(t.TempDir(), "config.lua")
+	sysLua := fmt.Sprintf(`return { repos = { base = { type = "apk", mirror = %q, branches = { "main" } } }, system = { host_name = "test", locale = { default = "en_US.UTF-8" } }, boot = { bootloader = { type = "grub", efi = true, timeout = 10 } }, storage = { devices = { unused = { device = "/dev/null", type = "gpt", partitions = { { name = "u", size = "1G", type = "8300", filesystem = "ext4" } } } } }, generations = { storage = "store", root = "/kod" }, packages = {} }`, srv.URL+"/v3.24")
+	if err := os.WriteFile(sysCfg, []byte(sysLua), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := userSystemConfigPath
+	userSystemConfigPath = sysCfg
+	t.Cleanup(func() { userSystemConfigPath = old })
+
+	userPath := filepath.Join(t.TempDir(), "config.lua")
+	userBase := `return {
+  packages = { { repo = "base", name = "dummy" } },
+  files = {
+    g = { path = ".greeting", content = "hi from kodos\n", mode = "0600" },
+    n = { path = ".cfg/nested", content = "hi from kodos\n" },
+`
+	if err := os.WriteFile(userPath, []byte(userBase+"  },\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := runUserApplyProc(t, "-config", userPath)
+	if err != nil {
+		t.Fatalf("user apply failed: %v\noutput:\n%s", err, out)
+	}
+	t.Logf("apply output:\n%s", out)
+	if !strings.Contains(out, "fetch 1/1: dummy 1.0-r0") {
+		t.Errorf("no fetch line in output:\n%s", out)
+	}
+
+	k := filepath.Join(home, ".kodos")
+	userStore := filepath.Join(home, ".cache", "kodos", "store")
+
+	// store got the fetched package
+	if _, err := os.Stat(filepath.Join(userStore, "dummy", "1.0-r0", "usr", "bin", "dummy-hello")); err != nil {
+		t.Errorf("package not in user store: %v", err)
+	}
+
+	// generation stamped with the manifest pins (nextGeneration starts at 0,
+	// the system convention)
+	genDir := filepath.Join(k, "generation", "0")
+	stampRaw, err := os.ReadFile(filepath.Join(genDir, "generation.json"))
+	if err != nil {
+		t.Fatalf("generation stamp missing: %v", err)
+	}
+	var stamp metadata
+	if err := json.Unmarshal(stampRaw, &stamp); err != nil {
+		t.Fatalf("bad stamp: %v", err)
+	}
+	if stamp.SchemaVersion != 1 || stamp.Generation != 0 || stamp.Distro != "alpine" {
+		t.Errorf("stamp = %+v", stamp)
+	}
+	if pin, ok := stamp.Packages["dummy"]; !ok || pin.Version != "1.0-r0" {
+		t.Errorf("stamp packages = %+v", stamp.Packages)
+	}
+	if len(stamp.KernelArgs) != 0 {
+		t.Errorf("stamp kernel args = %v", stamp.KernelArgs)
+	}
+	// stamped home files, with configured modes
+	b, err := os.ReadFile(filepath.Join(genDir, "home", ".greeting"))
+	if err != nil || string(b) != "hi from kodos\n" {
+		t.Errorf("stamp home/.greeting = %q, err=%v", b, err)
+	}
+	if fi, err := os.Stat(filepath.Join(genDir, "home", ".greeting")); err == nil && fi.Mode().Perm() != 0o600 {
+		t.Errorf(".greeting mode = %o, want 0600", fi.Mode().Perm())
+	}
+	if _, err := os.Stat(filepath.Join(genDir, "home", ".cfg", "nested")); err != nil {
+		t.Errorf("nested stamp path missing: %v", err)
+	}
+
+	// alias points at the generation with a relative target
+	if target, err := os.Readlink(filepath.Join(k, "generation", "current")); err != nil || target != "0" {
+		t.Errorf("alias target = %q (err %v), want 0", target, err)
+	}
+
+	// farm links land under $HOME and resolve through the alias into the generation
+	for _, rel := range []string{".greeting", ".cfg/nested"} {
+		fi, err := os.Lstat(filepath.Join(home, rel))
+		if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("farm %s not a symlink: %v %v", rel, fi, err)
+			continue
+		}
+		got, err := os.ReadFile(filepath.Join(home, rel))
+		if err != nil || string(got) != "hi from kodos\n" {
+			t.Errorf("farm %s = %q err=%v", rel, got, err)
+		}
+		abs, _ := filepath.EvalSymlinks(filepath.Join(home, rel))
+		if want := filepath.Join(genDir, "home", rel); abs != want {
+			t.Errorf("farm %s resolves to %s, want %s", rel, abs, want)
+		}
+	}
+
+	// environment file: single line, PATH export with the store bin dir
+	envRaw, err := os.ReadFile(filepath.Join(k, "environment"))
+	if err != nil {
+		t.Fatalf("environment: %v", err)
+	}
+	env := string(envRaw)
+	if !strings.HasSuffix(env, "\n") || strings.Count(env, "\n") != 1 {
+		t.Errorf("environment not a single line: %q", env)
+	}
+	line := strings.TrimSuffix(env, "\n")
+	if !strings.HasPrefix(line, "export PATH=\"") || !strings.HasSuffix(line, ":$PATH\"") {
+		t.Errorf("environment = %q", env)
+	}
+	if !strings.Contains(line, filepath.Join(userStore, "dummy", "1.0-r0", "usr", "bin")) {
+		t.Errorf("environment missing store bin dir: %q", env)
+	}
+
+	// foreign real file at a managed rel: REFUSED + .kodosnew + apply continues
+	foreign := filepath.Join(home, ".profile")
+	if err := os.WriteFile(foreign, []byte("mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(userPath, []byte(userBase+"    p = { path = \".profile\", content = \"hi from kodos\\n\" },\n  },\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err = runUserApplyProc(t, "-config", userPath)
+	if err != nil {
+		t.Fatalf("second apply failed: %v\noutput:\n%s", err, out)
+	}
+	if !strings.Contains(out, "REFUSED .profile") {
+		t.Errorf("no REFUSED line in output:\n%s", out)
+	}
+	if b, _ := os.ReadFile(foreign); string(b) != "mine\n" {
+		t.Errorf("foreign file overwritten: %q", b)
+	}
+	if b, err := os.ReadFile(foreign + ".kodosnew"); err != nil || string(b) != "hi from kodos\n" {
+		t.Errorf(".kodosnew = %q err=%v", b, err)
+	}
+	if target, _ := os.Readlink(filepath.Join(k, "generation", "current")); target != "1" {
+		t.Errorf("alias after second apply = %q, want 1", target)
+	}
+	// links created in apply 1 now resolve to generation 1 through the alias
+	abs, _ := filepath.EvalSymlinks(filepath.Join(home, ".greeting"))
+	if want := filepath.Join(k, "generation", "1", "home", ".greeting"); abs != want {
+		t.Errorf("link after re-apply resolves to %s, want %s", abs, want)
+	}
+
+	// warm apply reuses the store: no fetch lines
+	out, err = runUserApplyProc(t, "-config", userPath)
+	if err != nil {
+		t.Fatalf("third apply failed: %v\noutput:\n%s", err, out)
+	}
+	if strings.Contains(out, "fetch") {
+		t.Errorf("warm apply re-fetched:\n%s", out)
+	}
+	for _, n := range []int{0, 1, 2} {
+		if _, err := os.Stat(filepath.Join(k, "generation", strconv.Itoa(n))); err != nil {
+			t.Errorf("generation %d missing after 3 applies: %v", n, err)
+		}
+	}
 }
