@@ -97,7 +97,7 @@
   type pkgWant struct{ name, version string }
   func lockWants(entry, confDir string, indexes []string, wants []pkgWant) (map[string]pkgPin, error)
   // user.go
-  type userRepo struct{ name, repoType, mirror, src string; branches []string } // mirrors repoRef (apply.go)
+  type userRepo struct{ name, repoType, mirror, src string; branches []string } // shape mirrors localRepoRef (apply.go) plus mirror/branches
   func cmdUser(args []string) error // sub-dispatch apply|status|rollback|shell
   func userApply(args []string) error // flags: -config FILE.lua (default ~/.config/kodos/config.lua)
   func userIndexes(extra []userRepo, tmp string) ([]string, error) // extra repo indexes appended AFTER system ones; arch: fetchArchIndexes, apk: fetchIndexes, src local repos like streamIndexes
