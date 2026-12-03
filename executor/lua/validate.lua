@@ -238,6 +238,47 @@ M.schema = {
 }
 
 -- returns a list of error strings (empty = config is schema-valid)
+function M.validateUser(env)
+    local repo_spec = { record = {
+        type = { enum = { "apk", "arch" } },
+        mirror = "string",
+        branches = { optional = strlist },
+        src = { optional = "string" },
+    } }
+    local file_spec = { record = {
+        path = "string",
+        content = "string",
+        mode = { optional = "string" },
+    } }
+    local schema = { record = {
+        packages = { optional = tagged_list },
+        files = { optional = { dict_of = file_spec } },
+        repos = { optional = { dict_of = repo_spec } },
+    } }
+    local errs = {}
+    check(env, schema, "$", errs)
+
+    for i, pkg in ipairs(env.packages or {}) do
+        if type(pkg) == "table" and (pkg.repo == "aur" or pkg.repo == "flatpak") then
+            errs[#errs + 1] = "$.packages[" .. i
+                .. "]: aur/flatpak packages are system-level for now"
+        end
+    end
+    for name, f in pairs(env.files or {}) do
+        if type(f) == "table" and type(f.path) == "string" then
+            local path = f.path
+            local escaped = path:sub(1, 1) == "/"
+            for segment in path:gmatch("[^/]+") do
+                if segment == ".." then escaped = true end
+            end
+            if escaped then
+                errs[#errs + 1] = "$.files." .. name .. ".path: must stay inside $HOME"
+            end
+        end
+    end
+    return errs
+end
+
 function M.validate(conf)
     local errs = {}
     check(conf, M.schema, "$", errs)

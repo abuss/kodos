@@ -1,0 +1,95 @@
+-- test-userconf.lua — user environment merge and schema contract.
+local dir = "/tmp/opencode/kodos-userconf-test"
+os.execute("mkdir -p " .. dir)
+
+local seq = 0
+local function fixture(body)
+    seq = seq + 1
+    local path = dir .. "/fixture-" .. seq .. ".lua"
+    local f = assert(io.open(path, "w"))
+    f:write("return ")
+    f:write(body)
+    f:write("\n")
+    f:close()
+    return path
+end
+
+local json = require("json")
+local function run(system_body, user_body, username, system_repos)
+    local system = fixture(system_body or "{}")
+    local user = ""
+    if user_body ~= nil then user = fixture(user_body) end
+    return kodos_run("userconf.lua", system, user, username or "alice", system_repos or "[]")
+end
+
+local function must_fail(system_body, user_body, wanted, system_repos)
+    local system = fixture(system_body or "{}")
+    local user = ""
+    if user_body ~= nil then user = fixture(user_body) end
+    local ok, err = pcall(kodos_run, "userconf.lua", system, user, "alice", system_repos or "[]")
+    assert(not ok, "expected userconf failure containing: " .. wanted)
+    assert(tostring(err):find(wanted, 1, true),
+        "wrong error; wanted '" .. wanted .. "', got: " .. tostring(err))
+end
+
+local out = run([[{
+  users = { alice = { environment = {
+    packages = { { repo = "base", name = "seed" } },
+    files = { bashrc = { path = ".bashrc", content = "seed\n" } },
+    repos = { extra = { type = "apk", mirror = "https://seed" } }
+  } } }
+}]])
+assert(out:find('"name": "seed"', 1, true), "seed-only environment not used")
+assert(out:find('"path": ".bashrc"', 1, true), "seed files not used")
+assert(out:find('"name": "extra"', 1, true), "seed repos not used")
+
+out = run("{}", [[{
+  packages = { { repo = "base", name = "user-only" } },
+  files = { git = { path = ".gitconfig", content = "x", mode = "0600" } },
+  repos = { mine = { type = "arch", mirror = "https://mine", branches = { "core" }, src = "/tmp/mine" } }
+}]])
+assert(out:find('"name": "user-only"', 1, true), "user-only packages not used")
+assert(out:find('"mode": "0600"', 1, true), "user-only files not used")
+assert(out:find('"src": "/tmp/mine"', 1, true), "user-only repos not used")
+
+out = run([[{
+  users = { alice = { environment = {
+    packages = { { repo = "base", name = "seed-one" }, { repo = "base", name = "seed-two" } },
+    files = { shared = { path = ".old", content = "old" }, kept = { path = ".kept", content = "seed" } }
+  } } }
+}]], [[{
+  packages = { { repo = "base", name = "replacement" } },
+  files = { shared = { path = ".new", content = "new" }, added = { path = ".added", content = "user" } }
+}]])
+assert(out:find('"name": "replacement"', 1, true), "user packages did not replace seed packages")
+assert(not out:find('"seed-one"', 1, true) and not out:find('"seed-two"', 1, true),
+    "package replacement retained seed entries")
+assert(out:find('"path": ".new"', 1, true) and out:find('"path": ".kept"', 1, true)
+    and out:find('"path": ".added"', 1, true), "files were not merged per key")
+assert(not out:find('"path": ".old"', 1, true), "user file did not replace colliding seed file")
+
+must_fail("{}", [[{ repos = { base = { type = "apk", mirror = "https://user" } } }]],
+    "USER ERROR: repos are append-only: cannot redefine base", '["base"]')
+must_fail([[{ users = { alice = { environment = {
+    repos = { extra = { type = "apk", mirror = "https://seed" } }
+} } } }]], [[{ repos = { extra = { type = "apk", mirror = "https://user" } } }]],
+    "USER ERROR: repos are append-only: cannot redefine extra")
+
+must_fail("{}", "{ typo = true }", "SCHEMA ERROR: $.typo: unknown key (typo?)")
+must_fail("{}", [[{ files = { bad = { path = "../outside", content = "x" } } }]],
+    "SCHEMA ERROR: $.files.bad.path: must stay inside $HOME")
+must_fail("{}", [[{ files = { bad = { path = "/absolute", content = "x" } } }]],
+    "SCHEMA ERROR: $.files.bad.path: must stay inside $HOME")
+must_fail("{}", [[{ files = { bad = { path = "a/../outside", content = "x" } } }]],
+    "SCHEMA ERROR: $.files.bad.path: must stay inside $HOME")
+
+for _, repo in ipairs({ "aur", "flatpak" }) do
+    must_fail("{}", '{ packages = { { repo = "' .. repo .. '", name = "bad" } } }',
+        "SCHEMA ERROR: $.packages[1]: aur/flatpak packages are system-level for now")
+end
+
+must_fail("{}", nil,
+    "USER ERROR: no user config () and no users.alice.environment seed")
+
+os.execute("rm -rf " .. dir)
+print("PASS: userconf merge, schema, and errors")
