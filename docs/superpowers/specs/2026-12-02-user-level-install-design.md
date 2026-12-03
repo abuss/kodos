@@ -15,9 +15,9 @@ aspirational data), no user-level AUR/flatpak in this slice (rejected loudly; us
 is a defined follow-up: host-build variant of aur.go #13 — clone+makepkg as the user
 under `~/.cache/kodos/aur`, harvest into the user store with the same sha256 pins,
 inheriting #13's "makedepends must already be system packages" rule), no per-user
-`repos` (repo/mirror/branch selection stays root's), no user store GC
-(`~/.cache/kodos` — cache semantics), no `--dry` flag (the farm diff print covers
-visibility), no per-binary bin/ symlink farm.
+override of the machine's repos (users may only APPEND extra repos, see below), no
+user store GC (`~/.cache/kodos` — cache semantics), no `--dry` flag (the farm diff
+print covers visibility), no per-binary bin/ symlink farm.
 
 ## Shape reuse: `users.<name>.environment`
 
@@ -37,22 +37,41 @@ return {
 }
 ```
 
-User-level validation rejects a `repos` section and anything outside this subset.
-`files.path` must be relative to $HOME, must not escape it (`..`/absolute → schema
-error, trust-boundary rule).
+User-level validation accepts `packages`, `files`, and **append-only `repos`** (below),
+and rejects anything else. `files.path` must be relative to $HOME, must not escape it
+(`..`/absolute → schema error, trust-boundary rule).
 `k.base(...)`-style tagged lists flow through the existing lock/fetch path unchanged.
 `k.aur(...)`/`k.flatpak(...)` tags parse (same tagged shape everywhere) but are
 **rejected at user-level lock time** with a clear message ("aur/flatpak packages are
 system-level for now") — the mechanism for user-level AUR is the follow-up slice
 below, not a silent drop.
 
+### Extra repos (append-only)
+
+A user config may add repos — remote (`type` apk/arch, mirror+branches, same shape as
+system repos) or local (`src` dir; relative paths resolve against the user config's
+dir via the existing layer-provenance mechanism):
+
+- **Append-only**: a user repo name that collides with any system repo name is a
+  validation error ("repos are append-only: cannot redefine <name>"). The machine's
+  mirrors/branches stay root's decision.
+- **System wins conflicts**: indexes are fetched system-first, user extras appended —
+  the existing "first index wins" lock behavior makes a user repo *additive*, never
+  an override of a package the system repos also carry.
+- Fetch trust is unchanged per repo: signed sync DB → lock pins → sha256 at fetch.
+  Entries from a user repo land only in that user's store and profile.
+- A user adding a private supply chain is only ever supplying *their own* uid —
+  same trust domain as running any program; the system store stays write-protected
+  from user apply by the ordinary file permissions.
+
 ## Layering (existing mechanism, no new merge code)
 
 `kodos user apply` extracts `users.$(id -un).environment` from the system config
 (when present and readable) into a temp seed layer, then runs the same `generate.lua`
 with layers `[seed, ~/.config/kodos/config.lua]` — last layer wins (user overrides
-root's seed). Both layers schema-validated. Repos/mirrors/branches are read from the
-system generated stream exactly like `kodos shell` does (`reposFromStream`).
+root's seed). Both layers schema-validated. The machine's repos/mirrors/branches are
+read from the system generated stream exactly like `kodos shell` does
+(`reposFromStream`); the user layer's extra repos are appended on top (above).
 
 **Activation is one-directional and never implicit**: system `kodos apply` never
 reads, resolves, or activates any user profile — it keeps its current `users.<name>`
@@ -123,11 +142,12 @@ wiping `~/.cache/kodos` is the GC).
 - Unit (TDD, RED first): `planFarm(oldGenFiles, newGenFiles, homeState)` pure function →
   link/unlink/refuse plan (the only genuinely new logic); `currentGeneration`
   generalization (relative `N` + legacy absolute both resolve; broken alias unchanged).
-- Lua: `test-validate` user-schema asserts (repos rejected, path shape/escape rejected,
-  `aur`/`flatpak` tags rejected at user level with the named message);
-  layer-precedence assert (user file overrides seed).
+- Lua: `test-validate` user-schema asserts (repo-name collision with system repos
+  rejected, `files` path shape/escape rejected, `aur`/`flatpak` tags rejected at user
+  level with the named message); layer-precedence assert (user file overrides seed).
 - Integration smoke (this dev box, plain `abuss`): apply `sl` + a `files` entry → farm
   link present, environment PATH correct, zero system writes; pre-existing real file →
   `.kodosnew` refusal; rollback swaps farm + PATH; `kodos user shell` runs the store
-  binary.
+  binary. Extra-repos case: a local `src` fixture repo (the vm/repo dummy package)
+  resolves and fetches fully offline through a user config.
 - Gates unchanged: go build/vet/test, `kodos selftest`, `kodos suitetest` 8/8.
