@@ -1,5 +1,11 @@
 package main
 
+// user.go — kodos user apply|status|rollback|shell (#14): user-level
+// generations under ~/.kodos — packages into the per-user store, a $HOME
+// file farm, a sourceable environment; activation is one-directional (only
+// the user ever applies their own profile). Design:
+// docs/superpowers/specs/2026-12-02-user-level-install-design.md
+
 import (
 	"encoding/json"
 	"errors"

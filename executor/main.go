@@ -86,6 +86,13 @@ usage: kodos <command> [flags]
         resolve the user environment from system seed plus user config, lock it
         against system repo indexes followed by user repos, fetch what is
         missing, and stamp + activate a generation in ~/.kodos
+  user status
+        list the ~/.kodos generations with the current one, its package
+        pins and managed home files; a broken current alias says BROKEN
+  user rollback [N]
+        activate a previous user generation (N omitted: previous readable
+        one; a broken or absent current alias requires N): relinks the home
+        farm and rewrites ~/.kodos/environment, without refetching
   user shell [-- cmd args...]
         run cmd with the current user generation's store packages first on
         PATH (default $SHELL); reads only ~/.kodos, and a broken or absent

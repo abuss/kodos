@@ -7,7 +7,9 @@ package main
 // then exec the command with the store bin dirs first on PATH.
 // Store (#14 first slice): root uses /kod/store; a plain user fetches into
 // a private cache store (~/.cache/kodos/store) and reads the world-readable
-// system store in place, so installed entries never refetch.
+// system store in place, so installed entries never refetch. The rest of
+// #14 (user generations under ~/.kodos, user.go) is designed in
+// docs/superpowers/specs/2026-12-02-user-level-install-design.md.
 // NOT hermetic by design (v1): shared libs resolve against the live /usr;
 // a missing dependency surfaces as the command's own not-found/exec error
 // and the user names it with another -p. No sandbox, no isolation beyond
