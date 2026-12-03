@@ -923,21 +923,27 @@ func TestUserApplyStampActivateFarm(t *testing.T) {
 		}
 	}
 
-	// environment file: single line, PATH export with the store bin dir
+	// environment file: one static line at the generation bin farm
 	envRaw, err := os.ReadFile(filepath.Join(k, "environment"))
 	if err != nil {
 		t.Fatalf("environment: %v", err)
 	}
-	env := string(envRaw)
-	if !strings.HasSuffix(env, "\n") || strings.Count(env, "\n") != 1 {
-		t.Errorf("environment not a single line: %q", env)
-	}
-	line := strings.TrimSuffix(env, "\n")
-	if !strings.HasPrefix(line, "export PATH=\"") || !strings.HasSuffix(line, ":$PATH\"") {
+	if env := string(envRaw); env != "export PATH=\"$HOME/.local/usr/bin:$PATH\"\n" {
 		t.Errorf("environment = %q", env)
 	}
-	if !strings.Contains(line, filepath.Join(userStore, "dummy", "1.0-r0", "usr", "bin")) {
-		t.Errorf("environment missing store bin dir: %q", env)
+
+	// bin farm: ~/.local/usr is a managed symlink into the current gen's
+	// usr tree, whose per-binary links resolve into the user store
+	usrLink := filepath.Join(home, ".local", "usr")
+	if fi, err := os.Lstat(usrLink); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("~/.local/usr not a symlink: %v %v", fi, err)
+	}
+	bin := filepath.Join(usrLink, "bin", "dummy-hello")
+	if _, err := os.ReadFile(bin); err != nil {
+		t.Errorf("bin farm dummy-hello: %v", err)
+	}
+	if abs, _ := filepath.EvalSymlinks(bin); abs != filepath.Join(userStore, "dummy", "1.0-r0", "usr", "bin", "dummy-hello") {
+		t.Errorf("bin farm resolves to %s, want the store entry", abs)
 	}
 
 	// foreign real file at a managed rel: REFUSED + .kodosnew + apply continues
@@ -970,6 +976,23 @@ func TestUserApplyStampActivateFarm(t *testing.T) {
 		t.Errorf("link after re-apply resolves to %s, want %s", abs, want)
 	}
 
+	// the bin farm link follows the alias: still one link, now gen 1's tree
+	if abs, _ := filepath.EvalSymlinks(filepath.Join(home, ".local", "usr")); abs != filepath.Join(k, "generation", "1", "usr") {
+		t.Errorf("bin farm resolves to %s, want generation 1's usr tree", abs)
+	}
+
+	// foreign real dir at ~/.local/usr: REFUSED, never touched (farm rule)
+	if err := os.Remove(filepath.Join(home, ".local", "usr")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".local", "usr"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	usrKept := filepath.Join(home, ".local", "usr", "mine")
+	if err := os.WriteFile(usrKept, []byte("mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	// warm apply reuses the store: no fetch lines
 	out, err = runUserApplyProc(t, "-config", userPath)
 	if err != nil {
@@ -977,6 +1000,12 @@ func TestUserApplyStampActivateFarm(t *testing.T) {
 	}
 	if strings.Contains(out, "fetch") {
 		t.Errorf("warm apply re-fetched:\n%s", out)
+	}
+	if !strings.Contains(out, "REFUSED .local/usr") {
+		t.Errorf("no REFUSED .local/usr line:\n%s", out)
+	}
+	if b, err := os.ReadFile(usrKept); err != nil || string(b) != "mine\n" {
+		t.Errorf("foreign .local/usr overwritten: %q %v", b, err)
 	}
 	for _, n := range []int{0, 1, 2} {
 		if _, err := os.Stat(filepath.Join(k, "generation", strconv.Itoa(n))); err != nil {
@@ -1004,16 +1033,45 @@ func TestUserApplyStampActivateFarm(t *testing.T) {
 }
 
 func TestEnvironmentLine(t *testing.T) {
-	if got := environmentLine(nil); got != "export PATH=\"$PATH\"\n" {
-		// an empty PATH element means "." in POSIX shells: never emit one
-		t.Errorf("no dirs: got %q", got)
+	if got := environmentLine(); got != "export PATH=\"$HOME/.local/usr/bin:$PATH\"\n" {
+		t.Errorf("environmentLine = %q", got)
 	}
-	if got := environmentLine([]string{}); got != "export PATH=\"$PATH\"\n" {
-		t.Errorf("empty slice: got %q", got)
+}
+
+// TestStampUserUsrCollision pins the bin-farm stamp: per-binary links into
+// the generation's usr/bin resolve into the store entries, and a binary
+// carried by two packages goes to the first package by sorted name.
+func TestStampUserUsrCollision(t *testing.T) {
+	tmp := t.TempDir()
+	userStore := filepath.Join(tmp, "store")
+	for _, pv := range [][2]string{{"aaa", "1.0"}, {"bbb", "2.0"}} {
+		for _, bin := range []string{"shared", pv[0] + "-only"} {
+			p := filepath.Join(userStore, pv[0], pv[1], "usr", "bin", bin)
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(pv[0]+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
-	got := environmentLine([]string{"/a/bin", "/b/bin"})
-	if want := "export PATH=\"/a/bin:/b/bin:$PATH\"\n"; got != want {
-		t.Errorf("two dirs: got %q, want %q", got, want)
+	genDir := filepath.Join(tmp, "gen")
+	pins := map[string]pkgPin{"bbb": {Version: "2.0"}, "aaa": {Version: "1.0"}}
+	if err := stampUserUsr(genDir, filepath.Join(tmp, "sysstore"), userStore, pins); err != nil {
+		t.Fatalf("stampUserUsr: %v", err)
+	}
+	link := filepath.Join(genDir, "usr", "bin", "shared")
+	target, err := os.Readlink(link)
+	if err != nil {
+		t.Fatalf("shared link: %v", err)
+	}
+	if want := filepath.Join(userStore, "aaa", "1.0", "usr", "bin", "shared"); target != want {
+		t.Errorf("shared -> %s, want %s (sorted-name first wins)", target, want)
+	}
+	for _, bin := range []string{"aaa-only", "bbb-only"} {
+		if _, err := os.Stat(filepath.Join(genDir, "usr", "bin", bin)); err != nil {
+			t.Errorf("bin %s missing: %v", bin, err)
+		}
 	}
 }
 
@@ -1108,8 +1166,8 @@ func TestUserStatusBrokenAlias(t *testing.T) {
 
 // TestUserRollbackFlipsFarmAndEnvironment pins the second Review Focus:
 // rollback to an explicit N flips the alias, relinks the farm to the target
-// gen's home tree, and rewrites environment with the OLD (rolled-to) gen's
-// store paths.
+// gen's home tree, and rewrites environment (static bin-farm line since the
+// farm landed: the alias flip is what retargets it).
 func TestUserRollbackFlipsFarmAndEnvironment(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -1135,7 +1193,7 @@ func TestUserRollbackFlipsFarmAndEnvironment(t *testing.T) {
 		}
 	}
 	if err := os.WriteFile(filepath.Join(home, ".kodos", "environment"),
-		[]byte(environmentLine([]string{filepath.Join(userStore, "rbpkg", "2.0-r0", "usr", "bin")})), 0o644); err != nil {
+		[]byte(environmentLine()), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1163,16 +1221,20 @@ func TestUserRollbackFlipsFarmAndEnvironment(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(home, ".extra")); !os.IsNotExist(err) {
 		t.Errorf("stale managed link .extra survived rollback: %v", err)
 	}
-	// environment lists the rolled-to generation's store path, not the newer one
+	// environment is the static bin-farm line (the alias flip retargets it)
 	env, err := os.ReadFile(filepath.Join(home, ".kodos", "environment"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(env), filepath.Join(userStore, "rbpkg", "1.0-r0", "usr", "bin")) {
-		t.Errorf("environment missing old-gen store path: %q", env)
+	if string(env) != environmentLine() {
+		t.Errorf("environment = %q, want the static line", env)
 	}
-	if strings.Contains(string(env), "2.0-r0") {
-		t.Errorf("environment still names the newer pin: %q", env)
+	// rollback (re)creates the ~/.local/usr link off the flipped alias
+	usrLink := filepath.Join(home, ".local", "usr")
+	if fi, err := os.Lstat(usrLink); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("~/.local/usr after rollback: %v %v", fi, err)
+	} else if target, _ := os.Readlink(usrLink); target != filepath.Join(genRoot, "current", "usr") {
+		t.Errorf(".local/usr -> %q, want the current alias usr tree", target)
 	}
 }
 

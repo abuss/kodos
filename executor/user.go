@@ -274,6 +274,10 @@ func userApply(args []string) error {
 		}
 	}
 
+	if err := stampUserUsr(genDir, userSystemStore, userStore, pins); err != nil {
+		return err
+	}
+
 	var oldFiles []string
 	if oldGen != "" {
 		// old generation dir gone (hand-deleted): nothing to age out, self-heal.
@@ -295,9 +299,12 @@ func userApply(args []string) error {
 	for _, rel := range refused {
 		fmt.Printf("REFUSED %s\n", rel)
 	}
+	if err := activateUserUsr(home, genRoot); err != nil {
+		return err
+	}
 
 	if err := os.WriteFile(filepath.Join(home, ".kodos", "environment"),
-		[]byte(environmentLine(userBinDirs(userSystemStore, userStore, pins))), 0644); err != nil {
+		[]byte(environmentLine()), 0644); err != nil {
 		return err
 	}
 
@@ -372,8 +379,8 @@ func userStatus() error {
 // (absent or broken alias) refuses the implicit pick rather than guessing.
 // The alias flips through the same atomic .new+rename as apply, then the Task
 // 5 activation pieces run against the target's manifest: activateFarm relinks
-// the farm and environment is rewritten with the rolled-to generation's store
-// paths (they come back with the generation).
+// the farm, activateUserUsr heals the ~/.local/usr link, and environment is
+// rewritten (static since the bin farm landed: the alias flip retargets it).
 func userRollback(args []string) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -438,9 +445,11 @@ func userRollback(args []string) error {
 	for _, rel := range refused {
 		fmt.Printf("REFUSED %s\n", rel)
 	}
-	userStore := shellStorePath(os.Geteuid(), "", os.Getenv("XDG_CACHE_HOME"), home)
-	env := environmentLine(userBinDirs(userSystemStore, userStore, meta.Packages))
-	if err := os.WriteFile(filepath.Join(home, ".kodos", "environment"), []byte(env), 0644); err != nil {
+	if err := activateUserUsr(home, genRoot); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(home, ".kodos", "environment"),
+		[]byte(environmentLine()), 0644); err != nil {
 		return err
 	}
 	if cur >= 0 {
@@ -545,6 +554,73 @@ func activateFarm(home string, genDir string, old, new []string) (refused []stri
 	return refused, nil
 }
 
+// stampUserUsr fills the generation's own usr/bin tree: one symlink per
+// binary found in each locked package's store bin dirs — same dirs and same
+// two-store warm-reuse rule as userBinDirs. A binary name carried by two
+// packages goes to the first by sorted package name; the losers get a NOTE.
+// <genDir>/usr/bin always exists, so the ~/.local/usr link never dangles.
+func stampUserUsr(genDir, systemStore, userStore string, pins map[string]pkgPin) error {
+	bindir := filepath.Join(genDir, "usr", "bin")
+	if err := os.MkdirAll(bindir, 0755); err != nil {
+		return err
+	}
+	names := make([]string, 0, len(pins))
+	for name := range pins {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	owner := make(map[string]string)
+	for _, name := range names {
+		v := pins[name].Version
+		store := shellStore(systemStore, userStore, name, v)
+		for _, sub := range []string{"usr/bin", "usr/local/bin"} {
+			src := filepath.Join(store, name, v, sub)
+			entries, err := os.ReadDir(src)
+			if err != nil {
+				continue // this store entry carries no such bin dir
+			}
+			for _, e := range entries {
+				if prev, dup := owner[e.Name()]; dup {
+					fmt.Printf("NOTE: %s %s: bin %s already provided by %s\n", name, v, e.Name(), prev)
+					continue
+				}
+				owner[e.Name()] = name
+				if err := os.Symlink(filepath.Join(src, e.Name()), filepath.Join(bindir, e.Name())); err != nil && !errors.Is(err, os.ErrExist) {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// activateUserUsr manages the single link <home>/.local/usr at the current
+// generation's usr tree: the user's own /usr on PATH, mirroring the system
+// layout while ~/.local/bin stays entirely the user's. A link whose target
+// lives under the generation root is managed (the alias flip retargets it);
+// anything else at that path is foreign and REFUSED, never touched. No
+// .kodosnew offer: the path is a tree, not a file we can offer a copy of.
+func activateUserUsr(home, genRoot string) error {
+	path := filepath.Join(home, ".local", "usr")
+	if target, err := os.Readlink(path); err == nil {
+		if strings.HasPrefix(target, genRoot+"/") {
+			return nil
+		}
+		fmt.Printf("REFUSED .local/usr\n")
+		return nil
+	}
+	if _, err := os.Lstat(path); err == nil {
+		fmt.Printf("REFUSED .local/usr\n") // real dir or other junk: never touch
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".local"), 0755); err != nil {
+		return err
+	}
+	return os.Symlink(filepath.Join(genRoot, "current", "usr"), path)
+}
+
 // userBinDirs lists store bin directories for the locked packages,
 // system-store first per package (warm reuse wins), package names sorted.
 func userBinDirs(systemStore, userStore string, pins map[string]pkgPin) []string {
@@ -570,15 +646,12 @@ func userBinDirs(systemStore, userStore string, pins map[string]pkgPin) []string
 	return dirs
 }
 
-// environmentLine renders ~/.kodos/environment. With no store bin dirs the
-// line must not emit a leading colon: an empty PATH element means "." in
-// POSIX shells.
-func environmentLine(dirs []string) string {
-	prefix := ""
-	if len(dirs) > 0 {
-		prefix = strings.Join(dirs, ":") + ":"
-	}
-	return fmt.Sprintf("export PATH=\"%s$PATH\"\n", prefix)
+// environmentLine renders ~/.kodos/environment: one static PATH entry at the
+// generation-owned bin farm (~/.local/usr/bin, retargeted by the alias flip),
+// so the line never changes across apply/rollback. A missing PATH dir is
+// harmless in POSIX shells, so even REFUSED .local/usr needs no special case.
+func environmentLine() string {
+	return "export PATH=\"$HOME/.local/usr/bin:$PATH\"\n"
 }
 
 func shellStore(systemStore, userStore, name, version string) string {

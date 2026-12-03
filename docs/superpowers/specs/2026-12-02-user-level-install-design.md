@@ -151,3 +151,28 @@ wiping `~/.cache/kodos` is the GC).
   binary. Extra-repos case: a local `src` fixture repo (the vm/repo dummy package)
   resolves and fetches fully offline through a user config.
 - Gates unchanged: go build/vet/test, `kodos selftest`, `kodos suitetest` 8/8.
+
+## Addendum (2026-12-03): the generation bin farm (`~/.local/usr`)
+
+Decided during live review on odin: user-store binaries get a real tree on
+PATH instead of only the environment file, mirroring the system layout.
+
+- Each generation stamps its own `usr/bin/` tree: one symlink per binary in
+  each locked package's store bin dirs (same dirs and two-store warm-reuse
+  rule as the environment PATH used before). Binary name carried by two
+  packages: first by sorted package name wins, losers get a `NOTE` line.
+  `generation/<N>/usr/bin` always exists, so the link below never dangles.
+- One managed symlink: `~/.local/usr` → `<genRoot>/current/usr`. The alias
+  flip retargets the whole bin tree atomically; apply/rollback re-run the
+  link step (self-heal). Foreign content at that path is `REFUSED` and never
+  touched (no `.kodosnew`: it is a tree, not a file). `~/.local/bin` stays
+  entirely the user's — that ownership split is the whole point.
+- `~/.kodos/environment` collapses to one static line
+  `export PATH="$HOME/.local/usr/bin:$PATH"` — it no longer changes across
+  apply/rollback; the alias flip is what retargets it. A missing PATH dir is
+  harmless in POSIX shells, so `REFUSED .local/usr` needs no special case.
+- `kodos user shell` is unchanged (store bin dirs straight from the manifest:
+  it does not depend on the `~/.local/usr` link existing).
+
+Supersedes the environment-file PATH listing described above; everything
+else in this spec stands.
