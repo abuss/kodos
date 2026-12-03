@@ -1,0 +1,115 @@
+# User-level installation (#14) — design
+
+Status: approved in chat 2026-12-02 (approach B: slim user-profile path reusing existing
+primitives). First slice (per-user *store* for `kodos shell`) already shipped via PR #45;
+this spec covers the rest of #14.
+
+## Goal
+
+A plain user runs kodos without root to declaratively install **packages** and manage
+**$HOME config files**, with generations/rollback like the system side. Root's system
+config can seed a user's desired state; the user's own file extends/overrides it.
+
+Non-goals (explicit): no user services (the `services`/`dotfiles` sub-shapes stay
+aspirational data), no AUR/flatpak at user level, no per-user `repos` (repo/mirror/branch
+selection stays root's), no user store GC (`~/.cache/kodos` — cache semantics), no
+`--dry` flag (the farm diff print covers visibility), no per-binary bin/ symlink farm.
+
+## Shape reuse: `users.<name>.environment`
+
+The repo already declares user environments in this exact shape
+(`executor/lua/home.lua`, consumed today only for `create_user` + package folding).
+The user config file uses **the same schema**, so the system seed and the user file
+are interchangeable data:
+
+```lua
+-- ~/.config/kodos/config.lua
+return {
+    packages = { "sl", { repo = "extra", name = "fzf" } },  -- tagged list, as system
+    files = {                                                -- home-relative, mirrors system files
+        gitconfig = { path = ".gitconfig", content = "..." },  -- mode optional, octal string
+    },
+}
+```
+
+User-level validation rejects a `repos` section and anything outside this subset.
+`files.path` must be relative to $HOME, must not escape it (`..`/absolute → schema
+error, trust-boundary rule).
+
+## Layering (existing mechanism, no new merge code)
+
+`kodos user apply` extracts `users.$(id -un).environment` from the system config
+(when present and readable) into a temp seed layer, then runs the same `generate.lua`
+with layers `[seed, ~/.config/kodos/config.lua]` — last layer wins (user overrides
+root's seed). Both layers schema-validated. Repos/mirrors/branches are read from the
+system generated stream exactly like `kodos shell` does (`reposFromStream`).
+
+## Generation layout (`~/.kodos`)
+
+- `~/.kodos/generation/<N>/generation.json` — the lock manifest, same format the
+  system side reads.
+- `~/.kodos/generation/<N>/home/` — mirror of every managed file (e.g. `home/.gitconfig`).
+- `~/.kodos/generation/current` — alias, flipped atomically. One plumbing change:
+  `currentGeneration()` resolves targets chroot-absolute (`/kod/generation/N`) only;
+  generalize to also resolve targets relative to the generations dir (plain `N` for
+  the user alias). 3 call sites; both conventions keep working.
+- Packages get **no tree**: PATH entries are store bin dirs (`<store>/<pkg>/<ver>/usr/bin`)
+  resolved by the shipped shell-slice lookup (system store first if the entry exists
+  there — world-readable — else the per-user store `~/.cache/kodos/store`).
+
+## Activation
+
+1. **Fetch** missing entries via `fetchMissing` with `system{storeDir}` — exactly the
+   shipped user-store slice (cache follows the store).
+2. **Alias flip** to the new generation.
+3. **Farm relink** (the only `$HOME` writes) — plan first, then act:
+   - each regular file under the new gen's `home/` → symlink at `$HOME/<rel>`
+     (parents `mkdir -p 0755`);
+   - old links whose targets point *into* `~/.kodos/generation/` and are absent from
+     the new gen → unlink (stow-style uninstall);
+   - anything else at `$HOME/<rel>` (foreign real file/dir) → **never clobbered**:
+     refusal, managed content written as `<rel>.kodosnew`; the generation still
+     activates and apply exits 0, but the summary prints a `REFUSED <rel>` line per
+     conflict (loud, visible, recoverable — resolving is the user deleting their
+     file and re-applying);
+   - shared directories are never deleted.
+4. **`~/.kodos/environment`** rewritten: sourceable
+   `PATH="<store bin dirs in manifest order>:$PATH"`. Users add
+   `. $HOME/.kodos/environment` to their rc.
+5. Prune old user generations, keep-count = system `generations.keep` (default 5).
+6. Print: fetch list + farm diff (link/refuse/unlink) — every change visible.
+
+Rollback = flip alias → relink → rewrite environment. No refetch (entries persist;
+wiping `~/.cache/kodos` is the GC).
+
+## CLI (`user.go`)
+
+- `kodos user apply [-config FILE.lua]` — seed+user layer → generate → lock (existing
+  index/lock machinery) → fetch → stamp → activate → print plan.
+- `kodos user status` — current gen, generation list, manifest pins, managed home files.
+- `kodos user rollback [N]` — previous-bootable default, like system rollback.
+- `kodos user shell [cmd]` — exec cmd (default `$SHELL`) with the whole current
+  profile's store bin dirs first on PATH (`kodos shell` minus `-p`, reading the user
+  gen manifest).
+- No `-root` flag: the user tree is always `$HOME/.kodos`.
+
+## Error handling
+
+- Lock failures surface verbatim (same LOCK ERROR semantics, incl. #20 pins).
+- Farm conflicts never fail silently: refusal + `.kodosnew` + `REFUSED <rel>` summary
+  line (apply itself exits 0 — activation succeeded).
+- Everything kodos-user writes: `~/.cache/kodos/**`, `~/.kodos/**`, farm links under
+  `$HOME`. No root escalation path exists in this feature.
+
+## Testing
+
+- Unit (TDD, RED first): `planFarm(oldGenFiles, newGenFiles, homeState)` pure function →
+  link/unlink/refuse plan (the only genuinely new logic); `currentGeneration`
+  generalization (relative `N` + legacy absolute both resolve; broken alias unchanged).
+- Lua: `test-validate` user-schema asserts (repos rejected, path shape/escape rejected);
+  layer-precedence assert (user file overrides seed).
+- Integration smoke (this dev box, plain `abuss`): apply `sl` + a `files` entry → farm
+  link present, environment PATH correct, zero system writes; pre-existing real file →
+  `.kodosnew` refusal; rollback swaps farm + PATH; `kodos user shell` runs the store
+  binary.
+- Gates unchanged: go build/vet/test, `kodos selftest`, `kodos suitetest` 8/8.
