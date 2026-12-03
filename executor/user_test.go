@@ -3,6 +3,10 @@ package main
 import (
 	"archive/tar"
 	"compress/gzip"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -241,27 +245,20 @@ func TestCurrentGenerationBrokenTargetNotExist(t *testing.T) {
 	}
 }
 
-func TestUserIndexesOrder(t *testing.T) {
-	tmp := t.TempDir()
-	system := filepath.Join(tmp, "system")
-	user := filepath.Join(tmp, "user")
-	for _, repo := range []struct{ path, version string }{
-		{system, "1.0-r0"}, {user, "2.0-r0"},
-	} {
-		if err := os.MkdirAll(filepath.Join(repo.path, "x86_64"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		idx := "P:dummy\nV:" + repo.version + "\nC:sha256:x\n\n"
-		if err := os.WriteFile(filepath.Join(repo.path, "x86_64", "APKINDEX.tar.gz"), apkIndexTarGz(t, idx), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	got, err := userIndexes(nil, tmp)
-	if err != nil {
+// TestUserIndexesExtraLocalRepo: userIndexes turns one declared local
+// (src) extra repo into its index path. The system-first, extras-appended
+// ordering is pinned end-to-end by
+// TestUserApplySystemLocalRepoWinsConflict.
+func TestUserIndexesExtraLocalRepo(t *testing.T) {
+	user := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(user, "x86_64"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	_ = got
-	got, err = userIndexes([]userRepo{{name: "user", repoType: "apk", src: user}}, tmp)
+	idx := "P:dummy\nV:2.0-r0\nC:sha256:x\n\n"
+	if err := os.WriteFile(filepath.Join(user, "x86_64", "APKINDEX.tar.gz"), apkIndexTarGz(t, idx), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := userIndexes([]userRepo{{name: "user", repoType: "apk", src: user}}, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,9 +267,18 @@ func TestUserIndexesOrder(t *testing.T) {
 	}
 }
 
-func TestUserSystemRepoWinsConflict(t *testing.T) {
-	system := filepath.Clean(filepath.Join("..", "vm", "repo"))
-	if _, err := os.Stat(system); err != nil {
+// TestUserApplySystemLocalRepoWinsConflict drives userApply end-to-end,
+// offline (Review Focus): the SYSTEM config declares vm/repo as a local
+// repo (config `repositories` key), the user config adds an extra repo
+// carrying a conflicting dummy, and the printed pin must be the SYSTEM
+// version. Inverting the indexes = append(indexes, extra...) wiring in
+// userApply fails this test.
+func TestUserApplySystemLocalRepoWinsConflict(t *testing.T) {
+	sysRepo, err := filepath.Abs(filepath.Join("..", "vm", "repo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(sysRepo); err != nil {
 		t.Skipf("offline fixture unavailable: %v", err)
 	}
 	apkTools, err := filepath.Abs(filepath.Join("..", "vm", "apk-tools-static"))
@@ -280,54 +286,77 @@ func TestUserSystemRepoWinsConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("KODOS_APK", apkTools)
-	user := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(user, "x86_64"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	// The user repo carries a conflicting dummy (must LOSE to the system
+	t.Setenv("HOME", t.TempDir())
+
+	// The user repo carries the conflicting dummy (must LOSE to the system
 	// fixture: system indexes come first, first index wins) plus the
 	// alpine-backend base/kernel/bootloader/locale packages the offline
-	// vm/repo fixture does not carry (their only source here is the user
-	// repo, which also proves extras resolve after the system ones).
-	// The index is assembled the way build/mkrepo.sh does it: unsigned
-	// .apk fixtures through the vendored static apk-tools (apk's own
-	// index reader rejects hand-rolled APKINDEX text).
+	// vm/repo fixture does not carry.
 	backendPkgs := []string{"alpine-base", "dbus", "e2fsprogs", "efibootmgr",
 		"grub", "grub-efi", "linux-firmware", "linux-lts", "mkinitfs",
 		"musl-locales", "musl-locales-lang", "openrc", "tzdata"}
 	stage := t.TempDir()
-	names := append([]string{"dummy"}, backendPkgs...)
-	vers := map[string]string{"dummy": "9.9-r9"}
-	var apks []string
-	for _, name := range names {
-		v := vers[name]
-		if v == "" {
-			v = "1.0-r0"
+	apks := []string{writeApkFixture(t, stage, "dummy", "9.9-r9")}
+	for _, p := range backendPkgs {
+		apks = append(apks, writeApkFixture(t, stage, p, "1.0-r0"))
+	}
+	user := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(user, "x86_64"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runApkIndex(t, apkTools, filepath.Join(user, "x86_64", "APKINDEX.tar.gz"), apks)
+
+	// The system mirror serves ONLY the backend packages: the conflicting
+	// dummy reaches the lock through the system local repo or the user
+	// repo, never the mirror.
+	mirrorIdx := filepath.Join(t.TempDir(), "mirror-index.tar.gz")
+	runApkIndex(t, apkTools, mirrorIdx, apks[1:])
+	mirrorBlob, err := os.ReadFile(mirrorIdx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/main/") {
+			w.Write(mirrorBlob)
+			return
 		}
-		apks = append(apks, writeApkFixture(t, stage, name, v))
+		http.Error(w, "not found", http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	sysCfg := filepath.Join(t.TempDir(), "config.lua")
+	sysLua := fmt.Sprintf(`return { repos = { base = { type = "apk", mirror = %q, branches = { "main" } } }, repositories = { syslocal = { url = "file://%s" } }, system = { host_name = "test", locale = { default = "en_US.UTF-8" } }, boot = { bootloader = { type = "grub", efi = true, timeout = 10 } }, storage = { devices = { unused = { device = "/dev/null", type = "gpt", partitions = { { name = "u", size = "1G", type = "8300", filesystem = "ext4" } } } } }, generations = { storage = "store", root = "/kod" }, packages = {} }`, srv.URL+"/v3.24", sysRepo)
+	if err := os.WriteFile(sysCfg, []byte(sysLua), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	indexOut := filepath.Join(user, "x86_64", "APKINDEX.tar.gz")
-	args := append([]string{"index", "--allow-untrusted", "--no-warnings", "-o", indexOut}, apks...)
-	cmd := exec.Command(apkTools, args...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("apk index: %v: %s", err, out)
+	old := userSystemConfigPath
+	userSystemConfigPath = sysCfg
+	t.Cleanup(func() { userSystemConfigPath = old })
+
+	usrCfg := filepath.Join(t.TempDir(), "config.lua")
+	usrLua := fmt.Sprintf(`return { packages = { { repo = "base", name = "dummy" } }, repos = { extra = { type = "apk", mirror = "unused", src = %q } } }`, user)
+	if err := os.WriteFile(usrCfg, []byte(usrLua), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	indexes, err := userIndexes([]userRepo{{name: "user", repoType: "apk", src: user}}, t.TempDir())
+
+	oldOut := os.Stdout
+	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	indexes = append([]string{filepath.Join(system, "x86_64", "APKINDEX.tar.gz")}, indexes...)
-	cfg := filepath.Join(t.TempDir(), "config.lua")
-	valid := `return { repos = { base = { type = "apk", mirror = "file://unused", branches = { "main" } } }, system = { host_name = "test", locale = { default = "en_US.UTF-8" } }, boot = { bootloader = { type = "grub", efi = true, timeout = 10 } }, storage = { devices = { unused = { device = "/dev/null", type = "gpt", partitions = { { name = "u", size = "1G", type = "8300", filesystem = "ext4" } } } } }, generations = { storage = "store", root = "/kod" }, packages = {} }`
-	if err := os.WriteFile(cfg, []byte(valid), 0o600); err != nil {
-		t.Fatal(err)
+	os.Stdout = w
+	err = userApply([]string{"-config", usrCfg})
+	w.Close()
+	os.Stdout = oldOut
+	if err != nil {
+		t.Fatalf("userApply: %v", err)
 	}
-	pins, err := lockWants(cfg, filepath.Dir(cfg), indexes, []pkgWant{{name: "dummy"}})
+	out, err := io.ReadAll(r)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := pins["dummy"].Version; got != "1.0-r0" {
-		t.Fatalf("system fixture did not win: got %q", got)
+	if !strings.Contains(string(out), "pin dummy 1.0-r0") {
+		t.Fatalf("system local repo did not win the dummy conflict; printed:\n%s", out)
 	}
 }
 
@@ -353,6 +382,16 @@ func TestUserKodosDirHomeUnset(t *testing.T) {
 	_, err := userKodosDir()
 	if err == nil || err.Error() != "user: HOME is not set" {
 		t.Fatalf("userKodosDir error = %v", err)
+	}
+}
+
+// runApkIndex builds a repo index over fixture .apk files with the
+// vendored static apk-tools, the same way build/mkrepo.sh does.
+func runApkIndex(t *testing.T, apkTools, out string, apks []string) {
+	t.Helper()
+	args := append([]string{"index", "--allow-untrusted", "--no-warnings", "-o", out}, apks...)
+	if b, err := exec.Command(apkTools, args...).CombinedOutput(); err != nil {
+		t.Fatalf("apk index: %v: %s", err, b)
 	}
 }
 

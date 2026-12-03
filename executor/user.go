@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 )
@@ -69,9 +70,6 @@ func userApply(args []string) error {
 	if len(fs.Args()) != 0 {
 		return fmt.Errorf("user apply: unexpected argument: %s", fs.Args()[0])
 	}
-	if _, err := userKodosDir(); err != nil {
-		return err
-	}
 
 	systemEntry, systemDir, err := resolveConfig(userSystemConfigPath)
 	if err != nil {
@@ -131,6 +129,17 @@ func userApply(args []string) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
+	// Same apk-binary resolution as cmdApply/cmdShell: runLuaScript chdirs,
+	// so lockfile.lua's relative ../../vm/apk-tools-static default only
+	// happens to work next to the dev tree; an installed kodos must lock
+	// with the system apk pinned to an absolute path.
+	if abs, err := filepath.Abs("apk"); err == nil && lexists(abs) {
+		os.Setenv("KODOS_APK", abs)
+		defer os.Unsetenv("KODOS_APK")
+	} else if p, err := exec.LookPath("apk"); err == nil && filepath.IsAbs(p) {
+		os.Setenv("KODOS_APK", p)
+		defer os.Unsetenv("KODOS_APK")
+	}
 	indexes, err := streamIndexes(mirror, branches, repoType, localRepos, tmp)
 	if err != nil {
 		return err
@@ -169,9 +178,12 @@ func userIndexes(extra []userRepo, tmp string) ([]string, error) {
 			}
 			indexes, err = fetchArchIndexes(base, branches, "x86_64", tmp)
 		case "apk":
-			if repo.src != "" {
+			switch {
+			case repo.src != "":
 				indexes, err = fetchIndexes("", nil, []localRepoRef{{name: repo.name, src: repo.src}}, tmp)
-			} else {
+			case len(repo.branches) == 0:
+				return nil, fmt.Errorf("user repo %s: apk repo needs src or branches", repo.name)
+			default:
 				indexes, err = fetchIndexes(repo.mirror, repo.branches, nil, tmp)
 			}
 		default:

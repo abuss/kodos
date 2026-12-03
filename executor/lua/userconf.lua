@@ -111,6 +111,8 @@ end
 
 print(json.encode({
     packages = merged.packages or {},
-    files = merged.files,
+    -- empty Lua tables encode as [] not {}: the Go decoder wants a map,
+    -- so omit the key entirely when there are no files.
+    files = next(merged.files) ~= nil and merged.files or nil,
     repos = repos,
 }))
