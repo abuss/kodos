@@ -54,6 +54,13 @@ with layers `[seed, ~/.config/kodos/config.lua]` — last layer wins (user overr
 root's seed). Both layers schema-validated. Repos/mirrors/branches are read from the
 system generated stream exactly like `kodos shell` does (`reposFromStream`).
 
+**Activation is one-directional and never implicit**: system `kodos apply` never
+reads, resolves, or activates any user profile — it keeps its current `users.<name>`
+behavior (`create_user` + package folding) and never writes under `$HOME` or
+`~/.kodos`. A user's profile goes live only when that user runs `kodos user apply`.
+(Root-deploys-home mode is deliberately out; the seed layer is how root's intent
+reaches the user.)
+
 ## Generation layout (`~/.kodos`)
 
 - `~/.kodos/generation/<N>/generation.json` — the lock manifest, same format the
