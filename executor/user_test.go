@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"encoding/json"
 	"fmt"
@@ -631,8 +632,9 @@ func TestUserPruneGenerations(t *testing.T) {
 	}
 }
 
-// runUserApplyProc runs userApply in-process, capturing stdout.
-func runUserApplyProc(t *testing.T, args ...string) (string, error) {
+// runCaptured runs fn with os.Stdout swapped to a pipe, returning everything
+// it printed plus its error.
+func runCaptured(t *testing.T, fn func() error) (string, error) {
 	t.Helper()
 	oldOut := os.Stdout
 	r, w, err := os.Pipe()
@@ -640,11 +642,17 @@ func runUserApplyProc(t *testing.T, args ...string) (string, error) {
 		t.Fatal(err)
 	}
 	os.Stdout = w
-	err = userApply(args)
+	err = fn()
 	w.Close()
 	os.Stdout = oldOut
 	out, _ := io.ReadAll(r)
 	return string(out), err
+}
+
+// runUserApplyProc runs userApply in-process, capturing stdout.
+func runUserApplyProc(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	return runCaptured(t, func() error { return userApply(args) })
 }
 
 func TestUserApplyStampActivateFarm(t *testing.T) {
@@ -863,5 +871,241 @@ func TestEnvironmentLine(t *testing.T) {
 	got := environmentLine([]string{"/a/bin", "/b/bin"})
 	if want := "export PATH=\"/a/bin:/b/bin:$PATH\"\n"; got != want {
 		t.Errorf("two dirs: got %q, want %q", got, want)
+	}
+}
+
+// ====================================================================
+// Task 6: user status + rollback
+// ====================================================================
+
+// writeUserGen stamps a minimal user generation (generation.json + home/ tree)
+// and returns the generation dir.
+func writeUserGen(t *testing.T, genRoot string, n int, pins map[string]pkgPin, files map[string]string) string {
+	t.Helper()
+	genDir := filepath.Join(genRoot, strconv.Itoa(n))
+	if err := os.MkdirAll(filepath.Join(genDir, "home"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	meta := metadata{SchemaVersion: 1, Generation: n, Distro: "arch", Packages: pins, KernelArgs: []string{}}
+	b, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(genDir, "generation.json"), append(b, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for rel, body := range files {
+		p := filepath.Join(genDir, "home", rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return genDir
+}
+
+func TestUserStatusPinsAndFiles(t *testing.T) {
+	home := t.TempDir()
+	genRoot := filepath.Join(home, ".kodos", "generation")
+	writeUserGen(t, genRoot, 0, map[string]pkgPin{"rbpkg": {Version: "1.0-r0"}}, map[string]string{".greeting": "v0\n"})
+	writeUserGen(t, genRoot, 1,
+		map[string]pkgPin{"sl": {Version: "5.05-6"}, "rbpkg": {Version: "1.0-r0"}},
+		map[string]string{".greeting": "v1\n", ".cfg/nested": "n\n"})
+	if err := os.Symlink("1", filepath.Join(genRoot, "current")); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	if err := userStatusTo(&buf, home); err != nil {
+		t.Fatalf("userStatusTo: %v", err)
+	}
+	out := buf.String()
+	t.Logf("status output:\n%s", out)
+	for _, want := range []string{
+		"current → " + filepath.Join(genRoot, "1"),
+		"generations: 0 1",
+		"pin rbpkg 1.0-r0",
+		"pin sl 5.05-6",
+		"file .cfg/nested",
+		"file .greeting",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("status output missing %q:\n%s", want, out)
+		}
+	}
+	// pins and files are each sorted; rbpkg before sl proves package ordering
+	if strings.Index(out, "pin rbpkg") > strings.Index(out, "pin sl") {
+		t.Errorf("pins not sorted:\n%s", out)
+	}
+}
+
+// TestUserStatusBrokenAlias pins the Review Focus: a current alias whose
+// target is gone yields a BROKEN line (returned as the error main prints)
+// while the generation list still prints.
+func TestUserStatusBrokenAlias(t *testing.T) {
+	home := t.TempDir()
+	genRoot := filepath.Join(home, ".kodos", "generation")
+	writeUserGen(t, genRoot, 2, map[string]pkgPin{"rbpkg": {Version: "1.0-r0"}}, map[string]string{".greeting": "v2\n"})
+	if err := os.Symlink("9", filepath.Join(genRoot, "current")); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	err := userStatusTo(&buf, home)
+	if err == nil || !strings.Contains(err.Error(), "BROKEN") {
+		t.Fatalf("broken alias: err = %v, want BROKEN", err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "generations: 2") {
+		t.Errorf("generation list not printed on broken alias:\n%s", out)
+	}
+}
+
+// TestUserRollbackFlipsFarmAndEnvironment pins the second Review Focus:
+// rollback to an explicit N flips the alias, relinks the farm to the target
+// gen's home tree, and rewrites environment with the OLD (rolled-to) gen's
+// store paths.
+func TestUserRollbackFlipsFarmAndEnvironment(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", "")
+	genRoot := filepath.Join(home, ".kodos", "generation")
+
+	writeUserGen(t, genRoot, 0, map[string]pkgPin{"rbpkg": {Version: "1.0-r0"}}, map[string]string{".greeting": "v0\n"})
+	writeUserGen(t, genRoot, 1, map[string]pkgPin{"rbpkg": {Version: "2.0-r0"}}, map[string]string{".greeting": "v1\n", ".extra": "e1\n"})
+	if err := os.Symlink("1", filepath.Join(genRoot, "current")); err != nil {
+		t.Fatal(err)
+	}
+	// farm links through the alias, as activateFarm creates them
+	for _, rel := range []string{".greeting", ".extra"} {
+		if err := os.Symlink(filepath.Join(genRoot, "current", "home", rel), filepath.Join(home, rel)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// store entries for both pins (userBinDirs keeps only existing dirs)
+	userStore := filepath.Join(home, ".cache", "kodos", "store")
+	for _, ver := range []string{"1.0-r0", "2.0-r0"} {
+		if err := os.MkdirAll(filepath.Join(userStore, "rbpkg", ver, "usr", "bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(home, ".kodos", "environment"),
+		[]byte(environmentLine([]string{filepath.Join(userStore, "rbpkg", "2.0-r0", "usr", "bin")})), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := runCaptured(t, func() error { return userRollback([]string{"0"}) })
+	if err != nil {
+		t.Fatalf("userRollback: %v\noutput:\n%s", err, out)
+	}
+	t.Logf("rollback output:\n%s", out)
+	if !strings.Contains(out, "rollback: generation 1 -> 0") {
+		t.Errorf("no rollback line:\n%s", out)
+	}
+
+	if target, _ := os.Readlink(filepath.Join(genRoot, "current")); target != "0" {
+		t.Errorf("alias after rollback = %q, want 0", target)
+	}
+	// farm content swapped through the alias
+	if b, err := os.ReadFile(filepath.Join(home, ".greeting")); err != nil || string(b) != "v0\n" {
+		t.Errorf(".greeting after rollback = %q (err %v), want v0", b, err)
+	}
+	abs, _ := filepath.EvalSymlinks(filepath.Join(home, ".greeting"))
+	if want := filepath.Join(genRoot, "0", "home", ".greeting"); abs != want {
+		t.Errorf(".greeting resolves to %s, want %s", abs, want)
+	}
+	// a rel only the newer gen carried is aged out (managed link removed)
+	if _, err := os.Lstat(filepath.Join(home, ".extra")); !os.IsNotExist(err) {
+		t.Errorf("stale managed link .extra survived rollback: %v", err)
+	}
+	// environment lists the rolled-to generation's store path, not the newer one
+	env, err := os.ReadFile(filepath.Join(home, ".kodos", "environment"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(env), filepath.Join(userStore, "rbpkg", "1.0-r0", "usr", "bin")) {
+		t.Errorf("environment missing old-gen store path: %q", env)
+	}
+	if strings.Contains(string(env), "2.0-r0") {
+		t.Errorf("environment still names the newer pin: %q", env)
+	}
+}
+
+// TestUserRollbackBrokenAliasRefuses pins the first Review Focus: with the
+// current alias pointing at a missing generation, implicit rollback refuses
+// (no guessing) and touches nothing; an explicit N is still allowed and
+// heals the farm through the alias.
+func TestUserRollbackBrokenAliasRefuses(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", "")
+	genRoot := filepath.Join(home, ".kodos", "generation")
+	writeUserGen(t, genRoot, 1, map[string]pkgPin{"rbpkg": {Version: "1.0-r0"}}, map[string]string{".greeting": "v1\n"})
+	if err := os.Symlink("9", filepath.Join(genRoot, "current")); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, ".greeting")
+	if err := os.Symlink(filepath.Join(genRoot, "current", "home", ".greeting"), link); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := runCaptured(t, func() error { return userRollback(nil) })
+	if err == nil {
+		t.Fatalf("implicit rollback on broken alias succeeded, want refusal:\n%s", out)
+	}
+	if !strings.Contains(err.Error(), "no usable current alias") {
+		t.Errorf("refusal error = %v, want it to name the broken alias", err)
+	}
+	if target, _ := os.Readlink(filepath.Join(genRoot, "current")); target != "9" {
+		t.Errorf("refused rollback touched the alias: %q", target)
+	}
+	if tgt, _ := os.Readlink(link); tgt != filepath.Join(genRoot, "current", "home", ".greeting") {
+		t.Errorf("refused rollback touched the farm link: %q", tgt)
+	}
+
+	// explicit N: no guessing involved, so it proceeds and heals
+	if _, err := runCaptured(t, func() error { return userRollback([]string{"1"}) }); err != nil {
+		t.Fatalf("explicit rollback on broken alias: %v", err)
+	}
+	if target, _ := os.Readlink(filepath.Join(genRoot, "current")); target != "1" {
+		t.Errorf("alias after explicit rollback = %q, want 1", target)
+	}
+	if b, err := os.ReadFile(link); err != nil || string(b) != "v1\n" {
+		t.Errorf("farm link not healed: %q (err %v)", b, err)
+	}
+}
+
+// TestUserRollbackPreviousSkipsUnreadable: implicit rollback picks the
+// highest generation BELOW current whose generation.json still loads.
+func TestUserRollbackPreviousSkipsUnreadable(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", "")
+	genRoot := filepath.Join(home, ".kodos", "generation")
+	writeUserGen(t, genRoot, 0, map[string]pkgPin{"rbpkg": {Version: "1.0-r0"}}, map[string]string{".greeting": "v0\n"})
+	writeUserGen(t, genRoot, 1, map[string]pkgPin{"rbpkg": {Version: "2.0-r0"}}, map[string]string{".greeting": "v1\n"})
+	if err := os.WriteFile(filepath.Join(genRoot, "1", "generation.json"), []byte("{corrupt\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeUserGen(t, genRoot, 2, map[string]pkgPin{"rbpkg": {Version: "3.0-r0"}}, map[string]string{".greeting": "v2\n"})
+	if err := os.Symlink("2", filepath.Join(genRoot, "current")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := runCaptured(t, func() error { return userRollback(nil) }); err != nil {
+		t.Fatalf("implicit rollback: %v", err)
+	}
+	if target, _ := os.Readlink(filepath.Join(genRoot, "current")); target != "0" {
+		t.Errorf("alias = %q, want 0 (unreadable gen 1 must be skipped)", target)
+	}
+	// explicit N at an unreadable generation is refused too
+	_, err := runCaptured(t, func() error { return userRollback([]string{"1"}) })
+	if err == nil || !strings.Contains(err.Error(), "no generation 1") {
+		t.Errorf("explicit rollback to unreadable gen: err = %v", err)
+	}
+	if target, _ := os.Readlink(filepath.Join(genRoot, "current")); target != "0" {
+		t.Errorf("refused explicit rollback touched the alias: %q", target)
 	}
 }

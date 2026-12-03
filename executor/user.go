@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,10 @@ import (
 )
 
 var userSystemConfigPath = "/etc/kodos/config.lua"
+
+// the system generations store is read-only input for the user level: warm
+// store reuse wins over re-fetching into the user cache store.
+const userSystemStore = "/kod/store"
 
 type userRepo struct {
 	name, repoType, mirror, src string
@@ -53,8 +58,12 @@ func cmdUser(args []string) error {
 	switch args[0] {
 	case "apply":
 		return userApply(args[1:])
-	case "status", "rollback", "shell":
-		return fmt.Errorf("user %s: not implemented", args[0])
+	case "status":
+		return userStatus()
+	case "rollback":
+		return userRollback(args[1:])
+	case "shell":
+		return fmt.Errorf("user shell: not implemented")
 	default:
 		return fmt.Errorf("unknown user command: %s", args[0])
 	}
@@ -166,10 +175,9 @@ func userApply(args []string) error {
 	// own ~/.kodos/generation; the system store under /kod/store is read
 	// only (warm reuse), user downloads go to $HOME/.cache/kodos/store.
 	userStore := shellStorePath(os.Geteuid(), "", os.Getenv("XDG_CACHE_HOME"), home)
-	const systemStore = "/kod/store"
 	fetchVers := make(map[string]string, len(uc.Packages))
 	for _, pkg := range uc.Packages {
-		if isRealDir(filepath.Join(systemStore, pkg.Name, pins[pkg.Name].Version)) {
+		if isRealDir(filepath.Join(userSystemStore, pkg.Name, pins[pkg.Name].Version)) {
 			continue
 		}
 		fetchVers[pkg.Name] = pins[pkg.Name].Version
@@ -245,26 +253,15 @@ func userApply(args []string) error {
 
 	var oldFiles []string
 	if oldGen != "" {
-		oldHome := filepath.Join(genRoot, oldGen, "home")
-		paths, err := walkTree(oldHome)
-		if err != nil && !os.IsNotExist(err) {
-			return err
-		}
 		// old generation dir gone (hand-deleted): nothing to age out, self-heal.
-		for _, p := range paths {
-			oldFiles = append(oldFiles, strings.TrimPrefix(p, oldHome+"/"))
+		oldFiles, err = genHomeRels(filepath.Join(genRoot, oldGen))
+		if err != nil {
+			return err
 		}
 	}
 	// Atomic alias flip: symlink to a temp name, rename over current
 	// (Remove-then-Symlink leaves a dangling window).
-	tmpLink := current + ".new"
-	if err := os.Remove(tmpLink); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	if err := os.Symlink(strconv.Itoa(n), tmpLink); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpLink, current); err != nil {
+	if err := flipAlias(current, strconv.Itoa(n)); err != nil {
 		return err
 	}
 
@@ -277,7 +274,7 @@ func userApply(args []string) error {
 	}
 
 	if err := os.WriteFile(filepath.Join(home, ".kodos", "environment"),
-		[]byte(environmentLine(userBinDirs(systemStore, userStore, pins))), 0644); err != nil {
+		[]byte(environmentLine(userBinDirs(userSystemStore, userStore, pins))), 0644); err != nil {
 		return err
 	}
 
@@ -290,6 +287,143 @@ func userApply(args []string) error {
 	}
 	if err := userPruneGenerations(genRoot, 5, protect); err != nil {
 		return err
+	}
+	return nil
+}
+
+// userStatusTo renders the user-level generation store (read-only), mirroring
+// system statusTo: the BROKEN text goes out through the returned error (main
+// prints it as "ERROR: ...") while the generation list still prints.
+func userStatusTo(w io.Writer, home string) error {
+	genRoot := filepath.Join(home, ".kodos", "generation")
+	cur, why := currentGeneration(home, genRoot)
+	switch {
+	case why != "":
+		// the returned error is the single source of the BROKEN line
+	case cur >= 0:
+		fmt.Fprintf(w, "current → %s\n", filepath.Join(genRoot, strconv.Itoa(cur)))
+	default:
+		fmt.Fprintf(w, "current: no current alias (nothing applied yet)\n")
+	}
+	fmt.Fprintf(w, "generations: %s\n", genList(userGenerations(genRoot)))
+	if cur >= 0 {
+		genDir := filepath.Join(genRoot, strconv.Itoa(cur))
+		meta, err := loadMetadata(filepath.Join(genDir, "generation.json"))
+		if err != nil {
+			fmt.Fprintf(w, "packages: generation.json missing or corrupt\n")
+		} else {
+			names := make([]string, 0, len(meta.Packages))
+			for name := range meta.Packages {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			for _, name := range names {
+				fmt.Fprintf(w, "pin %s %s\n", name, meta.Packages[name].Version)
+			}
+		}
+		rels, err := genHomeRels(genDir)
+		if err != nil {
+			return err
+		}
+		for _, rel := range rels {
+			fmt.Fprintf(w, "file %s\n", rel)
+		}
+	}
+	if why != "" {
+		return fmt.Errorf("current: %s", why)
+	}
+	return nil
+}
+
+func userStatus() error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fmt.Errorf("user: HOME is not set")
+	}
+	return userStatusTo(os.Stdout, home)
+}
+
+// userRollback re-activates a generation without re-resolving anything: no
+// fetches, no new stamp. The target is an explicit N or, when omitted, the
+// highest readable generation strictly below current; currentGeneration < 0
+// (absent or broken alias) refuses the implicit pick rather than guessing.
+// The alias flips through the same atomic .new+rename as apply, then the Task
+// 5 activation pieces run against the target's manifest: activateFarm relinks
+// the farm and environment is rewritten with the rolled-to generation's store
+// paths (they come back with the generation).
+func userRollback(args []string) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fmt.Errorf("user: HOME is not set")
+	}
+	var n *int
+	switch len(args) {
+	case 0:
+	case 1:
+		v, perr := strconv.Atoi(args[0])
+		if perr != nil || args[0] != strconv.Itoa(v) {
+			return fmt.Errorf("user rollback: bad generation %q", args[0])
+		}
+		n = &v
+	default:
+		return fmt.Errorf("user rollback: unexpected argument: %s", args[1])
+	}
+	genRoot := filepath.Join(home, ".kodos", "generation")
+	cur, _ := currentGeneration(home, genRoot)
+	// rollbackTarget only ever sees readable generations: an explicit N on a
+	// generation whose generation.json does not load is refused, and a broken
+	// alias never gets an implicit "previous" pick (Review Focus).
+	gens := readableUserGenerations(genRoot)
+	if len(gens) == 0 {
+		return fmt.Errorf("no readable generations under %s", genRoot)
+	}
+	target, err := rollbackTarget(cur, n, gens, nil)
+	if err != nil {
+		return err
+	}
+	genDir := filepath.Join(genRoot, strconv.Itoa(target))
+	meta, err := loadMetadata(filepath.Join(genDir, "generation.json"))
+	if err != nil {
+		return fmt.Errorf("cannot roll back to generation %d: %s is missing or corrupt (%v)",
+			target, filepath.Join(genDir, "generation.json"), err)
+	}
+	if meta.Generation != target {
+		return fmt.Errorf("cannot roll back to generation %d: its manifest declares generation %d", target, meta.Generation)
+	}
+
+	current := filepath.Join(genRoot, "current")
+	oldGen, _ := os.Readlink(current) // "" means no alias (broken-alias targets still Readlink)
+	var oldFiles []string
+	if oldGen != "" {
+		oldFiles, err = genHomeRels(filepath.Join(genRoot, oldGen))
+		if err != nil {
+			return err
+		}
+	}
+	newFiles, err := genHomeRels(genDir)
+	if err != nil {
+		return err
+	}
+
+	if err := flipAlias(current, strconv.Itoa(target)); err != nil {
+		return err
+	}
+	refused, err := activateFarm(home, filepath.Join(genDir, "home"), oldFiles, newFiles)
+	if err != nil {
+		return err
+	}
+	for _, rel := range refused {
+		fmt.Printf("REFUSED %s\n", rel)
+	}
+	userStore := shellStorePath(os.Geteuid(), "", os.Getenv("XDG_CACHE_HOME"), home)
+	env := environmentLine(userBinDirs(userSystemStore, userStore, meta.Packages))
+	if err := os.WriteFile(filepath.Join(home, ".kodos", "environment"), []byte(env), 0644); err != nil {
+		return err
+	}
+	if cur >= 0 {
+		fmt.Printf("rollback: generation %d -> %d\n", cur, target)
+	} else {
+		fmt.Printf("rollback: (no current) -> generation %d\n", target)
 	}
 	return nil
 }
@@ -389,22 +523,72 @@ func shellStore(systemStore, userStore, name, version string) string {
 	return userStore
 }
 
-func userPruneGenerations(genRoot string, keep int, protect []int) error {
-	var gens []int
+// userGenerations lists the canonical numeric generation dirs under genRoot,
+// ascending — the same candidates userPruneGenerations considers (aliases and
+// hand-made junk never count).
+func userGenerations(genRoot string) []int {
 	entries, err := os.ReadDir(genRoot)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
+		return nil
 	}
+	var out []int
 	for _, e := range entries {
 		g, err := strconv.Atoi(e.Name())
 		if err != nil || g < 0 || !e.IsDir() || e.Name() != strconv.Itoa(g) {
-			continue // aliases, junk and non-canonical names are never pruned
+			continue
 		}
-		gens = append(gens, g)
+		out = append(out, g)
 	}
+	sort.Ints(out)
+	return out
+}
+
+// readableUserGenerations keeps the generations whose generation.json still
+// loads: the list rollback can act on (user twin of readableGenerations).
+func readableUserGenerations(genRoot string) []int {
+	var out []int
+	for _, g := range userGenerations(genRoot) {
+		if _, err := loadMetadata(filepath.Join(genRoot, strconv.Itoa(g), "generation.json")); err == nil {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// genHomeRels lists the farm-relative files stamped under a generation's
+// home/ tree, sorted; a gone home/ tree (hand-deleted generation) yields no
+// entries, so callers self-heal.
+func genHomeRels(genDir string) ([]string, error) {
+	home := filepath.Join(genDir, "home")
+	paths, err := walkTree(home)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	rels := make([]string, 0, len(paths))
+	for _, p := range paths {
+		rels = append(rels, strings.TrimPrefix(p, home+"/"))
+	}
+	return rels, nil
+}
+
+// flipAlias repoints genRoot/current at target (a relative generation name)
+// atomically: symlink to a temp name, rename over current.
+func flipAlias(current, target string) error {
+	tmp := current + ".new"
+	if err := os.Remove(tmp); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.Symlink(target, tmp); err != nil {
+		return err
+	}
+	return os.Rename(tmp, current)
+}
+
+func userPruneGenerations(genRoot string, keep int, protect []int) error {
+	gens := userGenerations(genRoot)
 	// prunePlan returns the survivors; everything else gets deleted.
 	keepSet := make(map[int]bool)
 	for _, g := range prunePlan(gens, keep, protect) {
