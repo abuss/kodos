@@ -27,9 +27,12 @@ local function must_fail(system_body, user_body, wanted, system_repos)
     local user = ""
     if user_body ~= nil then user = fixture(user_body) end
     local ok, err = pcall(kodos_run, "userconf.lua", system, user, "alice", system_repos or "[]")
-    assert(not ok, "expected userconf failure containing: " .. wanted)
-    assert(tostring(err):find(wanted, 1, true),
-        "wrong error; wanted '" .. wanted .. "', got: " .. tostring(err))
+    assert(not ok, "expected userconf failure: " .. wanted)
+    local actual = tostring(err)
+    actual = actual:match("exit:%d+%s*\n([^\n]+)") or actual
+    actual = actual:match("^%s*(.-)%s*$")
+    assert(actual == wanted,
+        "wrong error; wanted '" .. wanted .. "', got: '" .. actual .. "'")
 end
 
 local out = run([[{
