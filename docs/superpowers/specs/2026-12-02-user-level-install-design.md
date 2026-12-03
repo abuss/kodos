@@ -11,9 +11,13 @@ A plain user runs kodos without root to declaratively install **packages** and m
 config can seed a user's desired state; the user's own file extends/overrides it.
 
 Non-goals (explicit): no user services (the `services`/`dotfiles` sub-shapes stay
-aspirational data), no AUR/flatpak at user level, no per-user `repos` (repo/mirror/branch
-selection stays root's), no user store GC (`~/.cache/kodos` — cache semantics), no
-`--dry` flag (the farm diff print covers visibility), no per-binary bin/ symlink farm.
+aspirational data), no user-level AUR/flatpak in this slice (rejected loudly; user AUR
+is a defined follow-up: host-build variant of aur.go #13 — clone+makepkg as the user
+under `~/.cache/kodos/aur`, harvest into the user store with the same sha256 pins,
+inheriting #13's "makedepends must already be system packages" rule), no per-user
+`repos` (repo/mirror/branch selection stays root's), no user store GC
+(`~/.cache/kodos` — cache semantics), no `--dry` flag (the farm diff print covers
+visibility), no per-binary bin/ symlink farm.
 
 ## Shape reuse: `users.<name>.environment`
 
@@ -24,9 +28,10 @@ are interchangeable data:
 
 ```lua
 -- ~/.config/kodos/config.lua
+local k = require("kodos")            -- same prelude helpers as system configs
 return {
-    packages = { "sl", { repo = "extra", name = "fzf" } },  -- tagged list, as system
-    files = {                                                -- home-relative, mirrors system files
+    packages = k.base("sl", "fzf"),   -- tagged list, exactly as system configs
+    files = {                         -- home-relative, mirrors system files
         gitconfig = { path = ".gitconfig", content = "..." },  -- mode optional, octal string
     },
 }
@@ -35,6 +40,11 @@ return {
 User-level validation rejects a `repos` section and anything outside this subset.
 `files.path` must be relative to $HOME, must not escape it (`..`/absolute → schema
 error, trust-boundary rule).
+`k.base(...)`-style tagged lists flow through the existing lock/fetch path unchanged.
+`k.aur(...)`/`k.flatpak(...)` tags parse (same tagged shape everywhere) but are
+**rejected at user-level lock time** with a clear message ("aur/flatpak packages are
+system-level for now") — the mechanism for user-level AUR is the follow-up slice
+below, not a silent drop.
 
 ## Layering (existing mechanism, no new merge code)
 
@@ -106,7 +116,8 @@ wiping `~/.cache/kodos` is the GC).
 - Unit (TDD, RED first): `planFarm(oldGenFiles, newGenFiles, homeState)` pure function →
   link/unlink/refuse plan (the only genuinely new logic); `currentGeneration`
   generalization (relative `N` + legacy absolute both resolve; broken alias unchanged).
-- Lua: `test-validate` user-schema asserts (repos rejected, path shape/escape rejected);
+- Lua: `test-validate` user-schema asserts (repos rejected, path shape/escape rejected,
+  `aur`/`flatpak` tags rejected at user level with the named message);
   layer-precedence assert (user file overrides seed).
 - Integration smoke (this dev box, plain `abuss`): apply `sl` + a `files` entry → farm
   link present, environment PATH correct, zero system writes; pre-existing real file →
