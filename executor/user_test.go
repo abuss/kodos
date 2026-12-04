@@ -1710,6 +1710,13 @@ func TestUserBuildAur(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(userStore, name, "1.0-1", "usr", "bin", name)); err != nil {
 		t.Errorf("artifact not unpacked into user store: %v", err)
 	}
+	// makepkg --config replaces /etc/makepkg.conf entirely, so the build
+	// config must source it (odin: blind override => empty $PKGEXT => every
+	// user AUR build failed).
+	conf, err := os.ReadFile(filepath.Join(buildRoot, "makepkg.conf"))
+	if err != nil || !strings.Contains(string(conf), ". /etc/makepkg.conf") {
+		t.Errorf("build makepkg.conf must source the distro default: %q (%v)", conf, err)
+	}
 
 	// warm: static PKGBUILD at the stored version must not rebuild
 	pins, err = userBuildAur(buildRoot, userStore, "arch", []string{name})
