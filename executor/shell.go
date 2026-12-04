@@ -7,7 +7,9 @@ package main
 // then exec the command with the store bin dirs first on PATH.
 // Store (#14 first slice): root uses /kod/store; a plain user fetches into
 // a private cache store (~/.cache/kodos/store) and reads the world-readable
-// system store in place, so installed entries never refetch.
+// system store in place, so installed entries never refetch. The rest of
+// #14 (user generations under ~/.kodos, user.go) is designed in
+// docs/superpowers/specs/2026-12-02-user-level-install-design.md.
 // NOT hermetic by design (v1): shared libs resolve against the live /usr;
 // a missing dependency surfaces as the command's own not-found/exec error
 // and the user names it with another -p. No sandbox, no isolation beyond
@@ -25,6 +27,80 @@ import (
 	"strings"
 	"syscall"
 )
+
+type pkgWant struct{ name, version string }
+
+// lockWants resolves package names into their FULL locked closure —
+// declared plus transitive depends: consumers (kodos shell, user apply's
+// merged-tree stamp) must have every dependency's store entry, not just
+// the requests'. Each requested name must resolve.
+//
+// The lock's ENTRY config is a minimal schema-valid stub, never the real
+// system config: config layers MERGE package lists, so entering with the
+// system config would flood the wants closure with the entire system
+// world (proved on odin: a 15-name user profile locked 697 packages,
+// podman/binutils/kernel-world included). repoType only picks the
+// backend; indexes arrive explicitly as args. -noboot additionally keeps
+// the backend base/kernel/bootloader set out of the closure: a wants
+// profile boots nothing, and on arch that set alone is linux + firmware
+// + base-meta (300+ MB).
+func lockWants(confDir string, indexes []string, wants []pkgWant, repoType string) (map[string]pkgPin, error) {
+	tmp, err := os.MkdirTemp("", "kodos-lock-wants-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmp)
+
+	layerPath := filepath.Join(tmp, "lock-wants.lua")
+	var b strings.Builder
+	b.WriteString("return { packages = {")
+	for _, w := range wants {
+		fmt.Fprintf(&b, "{ repo = %q, name = %q", "base", w.name)
+		if w.version != "" {
+			fmt.Fprintf(&b, ", version = %q", w.version)
+		}
+		b.WriteString(" },")
+	}
+	b.WriteString("} }")
+	if err := os.WriteFile(layerPath, []byte(b.String()), 0o600); err != nil {
+		return nil, err
+	}
+
+	branches := `branches = { "main" }, `
+	if repoType == "arch" {
+		branches = `branches = { "core", "extra" }, `
+	}
+	entryPath := filepath.Join(tmp, "lock-entry.lua")
+	entrySrc := fmt.Sprintf(`return {
+  repos = { base = { type = %q, mirror = "file://lock-stub", %s} },
+  system = { host_name = "lock-stub", locale = { default = "C.UTF-8" } },
+  boot = { bootloader = { type = "grub", efi = true, timeout = 10 } },
+  storage = { devices = { stub = { device = "/dev/null", type = "gpt", partitions = { { name = "u", size = "1G", type = "8300", filesystem = "ext4" } } } } },
+  generations = { storage = "store", root = "/kod" },
+  packages = {},
+}`, repoType, branches)
+	if err := os.WriteFile(entryPath, []byte(entrySrc), 0o600); err != nil {
+		return nil, err
+	}
+
+	lockArgs := append([]string{"0", "-noboot"}, indexes...)
+	lockArgs = append(lockArgs, "--", entryPath, layerPath)
+	lockOut, err := runLuaScript("lockfile.lua", lockArgs, confDir)
+	if err != nil {
+		return nil, fmt.Errorf("lock: %w", err)
+	}
+	var lm metadata
+	if err := json.Unmarshal([]byte(lockOut), &lm); err != nil {
+		return nil, fmt.Errorf("parse lock output: %w", err)
+	}
+	pins := lm.Packages
+	for _, w := range wants {
+		if pins[w.name].Version == "" {
+			return nil, fmt.Errorf("shell: %s resolved to nothing in the repo indexes", w.name)
+		}
+	}
+	return pins, nil
+}
 
 // parsePkgSpec splits one -p argument: name or name@version ('@' appears
 // in neither package names nor apk/arch versions, so the split is safe).
@@ -81,7 +157,7 @@ func shellBinDirs(systemStore, userStore string, names []string, vers map[string
 // same generation.json exec/status read), or nil on a machine that has
 // never activated a generation — there everything floats.
 func currentManifest(chroot string) (*metadata, error) {
-	n, why := currentGeneration(chroot)
+	n, why := currentGeneration(chroot, filepath.Join(chroot, "kod", "generation"))
 	if n < 0 {
 		if why != "" {
 			return nil, fmt.Errorf("shell: %s", why)
@@ -169,8 +245,7 @@ func cmdShell(args []string) error {
 	// becomes a version pin, so the lock output always carries the full
 	// checksum/repo/arch records the fetch needs, and a version the repo
 	// does not carry fails loudly at lock time.
-	type want struct{ name, version string }
-	var layer []want
+	var layer []pkgWant
 	pins := map[string]pkgPin{}
 	man, err := currentManifest(rootAbs)
 	if err != nil {
@@ -183,7 +258,7 @@ func cmdShell(args []string) error {
 				continue
 			}
 		}
-		layer = append(layer, want{n, explicit[n]})
+		layer = append(layer, pkgWant{n, explicit[n]})
 	}
 
 	if len(layer) > 0 {
@@ -196,24 +271,6 @@ func cmdShell(args []string) error {
 		if err != nil {
 			return err
 		}
-		// The normal lock with the unresolved names appended as that layer
-		// (layers append package lists): both backends, the closure
-		// solver, and #20 pins all ride along. Generation 0: the output
-		// is parsed in memory, never staged.
-		layerPath := filepath.Join(tmp, "shell-layer.lua")
-		var b strings.Builder
-		b.WriteString("return { packages = {")
-		for _, w := range layer {
-			fmt.Fprintf(&b, "{ repo = \"base\", name = %q", w.name)
-			if w.version != "" {
-				fmt.Fprintf(&b, ", version = %q", w.version)
-			}
-			b.WriteString(" },")
-		}
-		b.WriteString("} }")
-		if err := os.WriteFile(layerPath, []byte(b.String()), 0o600); err != nil {
-			return err
-		}
 		apkAbs := ""
 		if abs, err := filepath.Abs(*apkBin); err == nil && lexists(abs) {
 			apkAbs = abs
@@ -224,21 +281,12 @@ func cmdShell(args []string) error {
 			os.Setenv("KODOS_APK", apkAbs)
 			defer os.Unsetenv("KODOS_APK")
 		}
-		lockArgs := append([]string{"0"}, indexes...)
-		lockArgs = append(lockArgs, "--", entry, layerPath)
-		lockOut, err := runLuaScript("lockfile.lua", lockArgs, confDir)
+		locked, err := lockWants(confDir, indexes, layer, repoType)
 		if err != nil {
-			return fmt.Errorf("lock: %w", err)
+			return err
 		}
-		var lm metadata
-		if err := json.Unmarshal([]byte(lockOut), &lm); err != nil {
-			return fmt.Errorf("parse lock output: %w", err)
-		}
-		for _, w := range layer {
-			if lm.Packages[w.name].Version == "" {
-				return fmt.Errorf("shell: %s resolved to nothing in the repo indexes", w.name)
-			}
-			pins[w.name] = lm.Packages[w.name]
+		for name, pin := range locked {
+			pins[name] = pin
 		}
 	}
 
@@ -289,9 +337,14 @@ func cmdShell(args []string) error {
 	// $SHELL. The command itself resolves through the mutated PATH, so
 	// store packages can run each other.
 	bins := shellBinDirs(systemStore, storePath, names, vers)
-	os.Setenv("PATH", strings.Join(append(bins, os.Getenv("PATH")), string(os.PathListSeparator)))
+	return execWithBinDirs(bins, fs.Args())
+}
 
-	argv := fs.Args()
+// execWithBinDirs prepends bins to PATH and execs argv — $SHELL (fallback
+// /bin/sh) when argv is empty. The exec tail kodos shell and kodos user
+// shell share: PATH-first LookPath, then syscall.Exec in place.
+func execWithBinDirs(bins []string, argv []string) error {
+	os.Setenv("PATH", strings.Join(append(bins, os.Getenv("PATH")), string(os.PathListSeparator)))
 	if len(argv) == 0 {
 		sh := os.Getenv("SHELL")
 		if sh == "" {

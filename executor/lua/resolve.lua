@@ -175,13 +175,20 @@ end
 -- the FULL distro package install set: backend base + kernel variant +
 -- config canonical (mapped) + service/home packages + bootloader + locale
 -- + flatpak tool. Sorted, deduped. Also returns dropped canonical names.
-function M.install_set(conf, backend)
-    local _, kpkgs = M.kernel(conf, backend)
-    local bl = conf.boot.bootloader
-    local blpkgs = backend.bootloader_packages and backend.bootloader_packages[bl.type]
-    if not blpkgs then
-        error("bootloader '" .. bl.type .. "' not offered by backend '"
-              .. backend.name .. "'")
+function M.install_set(conf, backend, noboot)
+    local kpkgs = {}
+    if not noboot then
+        local _, kp = M.kernel(conf, backend)
+        kpkgs = kp
+    end
+    local blpkgs
+    if not noboot then
+        local bl = conf.boot.bootloader
+        blpkgs = backend.bootloader_packages and backend.bootloader_packages[bl.type]
+        if not blpkgs then
+            error("bootloader '" .. bl.type .. "' not offered by backend '"
+                  .. backend.name .. "'")
+        end
     end
     -- desktop display_manager: its backend-mapped package ships the unit the
     -- enable_service action links; it must be REQUESTED here so the lockfile
@@ -208,9 +215,11 @@ function M.install_set(conf, backend)
             if not seen[n] then seen[n] = true; all[#all + 1] = n end
         end
     end
-    addp(backend.base_packages)
-    addp(kpkgs)
-    addp(blpkgs)
+    if not noboot then
+        addp(backend.base_packages)
+        addp(kpkgs)
+        addp(blpkgs)
+    end
     addp(cfgnames)
     -- local repo packages: tagged {repo=<reponame>} where reponame is a key in conf.repositories
     for rname in pairs(conf.repositories or {}) do
@@ -235,9 +244,11 @@ function M.install_set(conf, backend)
             end
         end
     end
-    if conf.system.locale then addp(backend.locale_packages) end
-    if conf.repos.flatpak then addp(backend.flatpak_packages) end
-    addp(M.aur_toolchain(conf, backend))
+    if not noboot then
+        if conf.system.locale then addp(backend.locale_packages) end
+        if conf.repos.flatpak then addp(backend.flatpak_packages) end
+        addp(M.aur_toolchain(conf, backend))
+    end
     table.sort(all)
     return all, dropped
 end

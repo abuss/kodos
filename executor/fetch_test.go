@@ -1,6 +1,8 @@
 package main
 
 import (
+	"archive/tar"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -172,5 +174,42 @@ func TestFetchMissingAbortNote(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "fetch aborted after") {
 		t.Errorf("abort must print a done/total note so skipped packages are visible; stdout was:\n%s", out)
+	}
+}
+
+// bluez ships /etc/bluetooth mode 0555: an unprivileged unpacker must not
+// be locked out of the subtree mid-walk. Dir modes are still applied in
+// full — just after the last byte is written.
+func TestUnpackTarStreamReadOnlyDir(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root: write permission below is not representative")
+	}
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	// dir entry BEFORE its file: the mode is the trap
+	if err := tw.WriteHeader(&tar.Header{Name: "etc/bluetooth", Typeflag: tar.TypeDir, Mode: 0o555}); err != nil {
+		t.Fatal(err)
+	}
+	body := "InputEnable=yes\n"
+	if err := tw.WriteHeader(&tar.Header{Name: "etc/bluetooth/input.conf", Mode: 0o644, Size: int64(len(body))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	tw.Close()
+
+	dst := t.TempDir()
+	t.Cleanup(func() { os.Chmod(filepath.Join(dst, "etc", "bluetooth"), 0o755) }) // unblock TempDir cleanup
+	if err := unpackTarStream(bytes.NewReader(buf.Bytes()), dst, "bluetooth"); err != nil {
+		t.Fatalf("unpack through a 0555 dir: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dst, "etc", "bluetooth", "input.conf"))
+	if err != nil || string(got) != body {
+		t.Errorf("input.conf = %q err=%v", got, err)
+	}
+	fi, err := os.Stat(filepath.Join(dst, "etc", "bluetooth"))
+	if err != nil || fi.Mode().Perm() != 0o555 {
+		t.Errorf("0555 dir mode not restored: %v %v", fi, err)
 	}
 }
