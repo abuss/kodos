@@ -157,20 +157,29 @@ wiping `~/.cache/kodos` is the GC).
 Decided during live review on odin: user-store binaries get a real tree on
 PATH instead of only the environment file, mirroring the system layout.
 
-- Each generation stamps its own `usr/bin/` tree: one symlink per binary in
-  each locked package's store bin dirs (same dirs and two-store warm-reuse
-  rule as the environment PATH used before). Binary name carried by two
-  packages: first by sorted package name wins, losers get a `NOTE` line.
-  `generation/<N>/usr/bin` always exists, so the link below never dangles.
+- Each generation stamps its own `usr/bin/` and `usr/lib/` trees: one symlink
+  per entry in each locked package's store bin dirs (`usr/bin`,
+  `usr/local/bin`) and lib dirs (`usr/lib`, `usr/lib64`; a lib *directory*
+  gets one subtree link). A name carried by two packages: first by sorted
+  package name wins per tree, losers get a `NOTE` line. Both trees always
+  exist, so the link below never dangles. A full usr mirror is deliberately
+  not stamped: the system's full generation trees work because activation
+  bind-mounts them at `/usr`, which is root-only, and absolute `/usr/...`
+  lookups cannot be redirected from user space anyway — the env-var lines
+  below are the user-level mechanism.
 - One managed symlink: `~/.local/usr` → `<genRoot>/current/usr`. The alias
   flip retargets the whole bin tree atomically; apply/rollback re-run the
   link step (self-heal). Foreign content at that path is `REFUSED` and never
   touched (no `.kodosnew`: it is a tree, not a file). `~/.local/bin` stays
   entirely the user's — that ownership split is the whole point.
-- `~/.kodos/environment` collapses to one static line
-  `export PATH="$HOME/.local/usr/bin:$PATH"` — it no longer changes across
-  apply/rollback; the alias flip is what retargets it. A missing PATH dir is
-  harmless in POSIX shells, so `REFUSED .local/usr` needs no special case.
+- `~/.kodos/environment` collapses to two static lines
+  `export PATH="$HOME/.local/usr/bin${PATH:+:$PATH}"` and
+  `export LD_LIBRARY_PATH="$HOME/.local/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"`
+  — it no longer changes across apply/rollback; the alias flip is what
+  retargets it. The `${VAR:+...}` guards keep an empty existing var from
+  leaving an empty path element (POSIX shells and the dynamic linker both
+  read that as the current directory). A missing PATH dir is harmless in
+  POSIX shells, so `REFUSED .local/usr` needs no special case.
 - `kodos user shell` is unchanged (store bin dirs straight from the manifest:
   it does not depend on the `~/.local/usr` link existing).
 

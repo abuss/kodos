@@ -554,39 +554,51 @@ func activateFarm(home string, genDir string, old, new []string) (refused []stri
 	return refused, nil
 }
 
-// stampUserUsr fills the generation's own usr/bin tree: one symlink per
-// binary found in each locked package's store bin dirs — same dirs and same
-// two-store warm-reuse rule as userBinDirs. A binary name carried by two
-// packages goes to the first by sorted package name; the losers get a NOTE.
-// <genDir>/usr/bin always exists, so the ~/.local/usr link never dangles.
+// stampUserUsr fills the generation's own usr/bin and usr/lib trees: one
+// symlink per entry found in each locked package's store bin/lib dirs — same
+// two-store warm-reuse rule as userBinDirs. Directories (firmware/,
+// pkgconfig/) get one subtree link each. A name carried by two packages goes
+// to the first by sorted package name per tree; the losers get a NOTE. The
+// trees always exist, so the ~/.local/usr link never dangles. Consumers find
+// libraries through the static LD_LIBRARY_PATH line: a full usr mirror would
+// not help, because absolute /usr paths cannot be redirected without root
+// (the system gets away with full trees only via activation bind-mounts).
 func stampUserUsr(genDir, systemStore, userStore string, pins map[string]pkgPin) error {
-	bindir := filepath.Join(genDir, "usr", "bin")
-	if err := os.MkdirAll(bindir, 0755); err != nil {
-		return err
-	}
 	names := make([]string, 0, len(pins))
 	for name := range pins {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	owner := make(map[string]string)
-	for _, name := range names {
-		v := pins[name].Version
-		store := shellStore(systemStore, userStore, name, v)
-		for _, sub := range []string{"usr/bin", "usr/local/bin"} {
-			src := filepath.Join(store, name, v, sub)
-			entries, err := os.ReadDir(src)
-			if err != nil {
-				continue // this store entry carries no such bin dir
-			}
-			for _, e := range entries {
-				if prev, dup := owner[e.Name()]; dup {
-					fmt.Printf("NOTE: %s %s: bin %s already provided by %s\n", name, v, e.Name(), prev)
-					continue
+	for _, tree := range []struct {
+		dst  string
+		srcs []string
+	}{
+		{"bin", []string{"usr/bin", "usr/local/bin"}},
+		{"lib", []string{"usr/lib", "usr/lib64"}},
+	} {
+		dst := filepath.Join(genDir, "usr", tree.dst)
+		if err := os.MkdirAll(dst, 0755); err != nil {
+			return err
+		}
+		owner := make(map[string]string)
+		for _, name := range names {
+			v := pins[name].Version
+			store := shellStore(systemStore, userStore, name, v)
+			for _, sub := range tree.srcs {
+				src := filepath.Join(store, name, v, sub)
+				entries, err := os.ReadDir(src)
+				if err != nil {
+					continue // this store entry carries no such dir
 				}
-				owner[e.Name()] = name
-				if err := os.Symlink(filepath.Join(src, e.Name()), filepath.Join(bindir, e.Name())); err != nil && !errors.Is(err, os.ErrExist) {
-					return err
+				for _, e := range entries {
+					if prev, dup := owner[e.Name()]; dup {
+						fmt.Printf("NOTE: %s %s: %s %s already provided by %s\n", name, v, tree.dst, e.Name(), prev)
+						continue
+					}
+					owner[e.Name()] = name
+					if err := os.Symlink(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())); err != nil && !errors.Is(err, os.ErrExist) {
+						return err
+					}
 				}
 			}
 		}
@@ -646,12 +658,16 @@ func userBinDirs(systemStore, userStore string, pins map[string]pkgPin) []string
 	return dirs
 }
 
-// environmentLine renders ~/.kodos/environment: one static PATH entry at the
-// generation-owned bin farm (~/.local/usr/bin, retargeted by the alias flip),
-// so the line never changes across apply/rollback. A missing PATH dir is
-// harmless in POSIX shells, so even REFUSED .local/usr needs no special case.
+// environmentLine renders ~/.kodos/environment: static PATH and
+// LD_LIBRARY_PATH lines aimed at the generation's bin/lib trees
+// (~/.local/usr/**, retargeted by the alias flip), so the file never changes
+// across apply/rollback. The ${VAR:+...} guards matter: an empty path
+// element means the current directory to POSIX shells and to the dynamic
+// linker alike. A missing PATH dir is harmless, so REFUSED .local/usr needs
+// no special case.
 func environmentLine() string {
-	return "export PATH=\"$HOME/.local/usr/bin:$PATH\"\n"
+	return "export PATH=\"$HOME/.local/usr/bin${PATH:+:$PATH}\"\n" +
+		"export LD_LIBRARY_PATH=\"$HOME/.local/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\n"
 }
 
 func shellStore(systemStore, userStore, name, version string) string {

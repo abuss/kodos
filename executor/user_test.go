@@ -923,13 +923,16 @@ func TestUserApplyStampActivateFarm(t *testing.T) {
 		}
 	}
 
-	// environment file: one static line at the generation bin farm
+	// environment file: static bin+lib lines
 	envRaw, err := os.ReadFile(filepath.Join(k, "environment"))
 	if err != nil {
 		t.Fatalf("environment: %v", err)
 	}
-	if env := string(envRaw); env != "export PATH=\"$HOME/.local/usr/bin:$PATH\"\n" {
-		t.Errorf("environment = %q", env)
+	if env := string(envRaw); env != environmentLine() {
+		t.Errorf("environment = %q, want %q", env, environmentLine())
+	}
+	if _, err := os.Stat(filepath.Join(home, ".local", "usr", "lib")); err != nil {
+		t.Errorf("bin farm has no usr/lib tree: %v", err)
 	}
 
 	// bin farm: ~/.local/usr is a managed symlink into the current gen's
@@ -1033,20 +1036,30 @@ func TestUserApplyStampActivateFarm(t *testing.T) {
 }
 
 func TestEnvironmentLine(t *testing.T) {
-	if got := environmentLine(); got != "export PATH=\"$HOME/.local/usr/bin:$PATH\"\n" {
-		t.Errorf("environmentLine = %q", got)
+	want := "export PATH=\"$HOME/.local/usr/bin${PATH:+:$PATH}\"\n" +
+		"export LD_LIBRARY_PATH=\"$HOME/.local/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\n"
+	if got := environmentLine(); got != want {
+		t.Errorf("environmentLine = %q, want %q", got, want)
 	}
 }
 
-// TestStampUserUsrCollision pins the bin-farm stamp: per-binary links into
-// the generation's usr/bin resolve into the store entries, and a binary
-// carried by two packages goes to the first package by sorted name.
+// TestStampUserUsrCollision pins the farm stamp: per-entry links into the
+// generation's usr/bin and usr/lib trees resolve into the store entries, and
+// a name carried by two packages goes to the first package by sorted name
+// (owners tracked per tree: same-name bin+lib entries coexist).
 func TestStampUserUsrCollision(t *testing.T) {
 	tmp := t.TempDir()
 	userStore := filepath.Join(tmp, "store")
 	for _, pv := range [][2]string{{"aaa", "1.0"}, {"bbb", "2.0"}} {
-		for _, bin := range []string{"shared", pv[0] + "-only"} {
-			p := filepath.Join(userStore, pv[0], pv[1], "usr", "bin", bin)
+		for _, rel := range []string{"usr/bin/shared", "usr/bin/" + pv[0] + "-only",
+			"usr/lib/libshared.so", "usr/lib/" + pv[0] + "-only.so", "usr/lib/libdir"} {
+			p := filepath.Join(userStore, pv[0], pv[1], rel)
+			if rel == "usr/lib/libdir" {
+				if err := os.MkdirAll(p, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				continue // subtree link: dir itself must be linked
+			}
 			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -1060,17 +1073,25 @@ func TestStampUserUsrCollision(t *testing.T) {
 	if err := stampUserUsr(genDir, filepath.Join(tmp, "sysstore"), userStore, pins); err != nil {
 		t.Fatalf("stampUserUsr: %v", err)
 	}
-	link := filepath.Join(genDir, "usr", "bin", "shared")
-	target, err := os.Readlink(link)
-	if err != nil {
-		t.Fatalf("shared link: %v", err)
+	wins := []struct{ link, want string }{
+		{"usr/bin/shared", filepath.Join(userStore, "aaa", "1.0", "usr", "bin", "shared")},
+		{"usr/lib/libshared.so", filepath.Join(userStore, "aaa", "1.0", "usr", "lib", "libshared.so")},
+		{"usr/lib/libdir", filepath.Join(userStore, "aaa", "1.0", "usr", "lib", "libdir")},
 	}
-	if want := filepath.Join(userStore, "aaa", "1.0", "usr", "bin", "shared"); target != want {
-		t.Errorf("shared -> %s, want %s (sorted-name first wins)", target, want)
+	for _, w := range wins {
+		target, err := os.Readlink(filepath.Join(genDir, w.link))
+		if err != nil {
+			t.Errorf("%s link: %v", w.link, err)
+			continue
+		}
+		if target != w.want {
+			t.Errorf("%s -> %s, want %s (sorted-name first wins)", w.link, target, w.want)
+		}
 	}
-	for _, bin := range []string{"aaa-only", "bbb-only"} {
-		if _, err := os.Stat(filepath.Join(genDir, "usr", "bin", bin)); err != nil {
-			t.Errorf("bin %s missing: %v", bin, err)
+	for _, rel := range []string{"usr/bin/aaa-only", "usr/bin/bbb-only",
+		"usr/lib/aaa-only.so", "usr/lib/bbb-only.so"} {
+		if _, err := os.Stat(filepath.Join(genDir, rel)); err != nil {
+			t.Errorf("%s missing: %v", rel, err)
 		}
 	}
 }
