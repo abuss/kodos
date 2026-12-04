@@ -65,27 +65,38 @@ for i = 1, #arg do
     if arg[i] == "--" then sep = i break end
 end
 if not sep or sep < 3 then
-    print("usage: lua lockfile.lua <generation> <APKINDEX...> -- <config.lua> [layer.lua ...]")
+    print("usage: lua lockfile.lua <generation> [-noboot] <APKINDEX...> -- <config.lua> [layer.lua ...]")
     os.exit(1)
+end
+-- -noboot (used by the wants lock: kodos shell, user apply): do NOT join
+-- the backend base/kernel/bootloader sets. A wants profile boots nothing;
+-- on arch that injection cost 300+MB (linux, firmware, base meta and its
+-- binutils, grub...) per user profile. Genuine deps of the requested
+-- names still arrive through the closure.
+local noboot = false
+for i = 2, sep - 1 do
+    if arg[i] == "-noboot" then noboot = true end
 end
 local generation = assert(tonumber(arg[1]), "generation number must be an integer")
 local index, allrec, ipaths = {}, {}, {}
 local archMode = false
 for i = 2, sep - 1 do
-    ipaths[#ipaths + 1] = arg[i]
-    local text = read_text(arg[i])
-    if alpm.is_alpm(text) then
-        archMode = true
-        local repo = (arg[i]:match("([^/]-)%.%w+$") or arg[i]):match("([^/]+)$")
-        for name, rec in pairs(alpm.parse(text, repo)) do
-            if not index[name] then index[name] = rec end
-        end
-    else
-        for name, rec in pairs(read_index(arg[i])) do
-            allrec[name .. "|" .. rec.version] = rec.checksum
-            -- first index wins (apk resolution order: repos later in the file
-            -- are lower priority; pass main before community)
-            if not index[name] then index[name] = rec end
+    if arg[i] ~= "-noboot" then
+        ipaths[#ipaths + 1] = arg[i]
+        local text = read_text(arg[i])
+        if alpm.is_alpm(text) then
+            archMode = true
+            local repo = (arg[i]:match("([^/]-)%.%w+$") or arg[i]):match("([^/]+)$")
+            for name, rec in pairs(alpm.parse(text, repo)) do
+                if not index[name] then index[name] = rec end
+            end
+        else
+            for name, rec in pairs(read_index(arg[i])) do
+                allrec[name .. "|" .. rec.version] = rec.checksum
+                -- first index wins (apk resolution order: repos later in the file
+                -- are lower priority; pass main before community)
+                if not index[name] then index[name] = rec end
+            end
         end
     end
 end
@@ -129,7 +140,7 @@ end
 walk(conf)
 
 -- resolve + lock every distro package name
-local names, dropped = resolve.install_set(conf, backend)
+local names, dropped = resolve.install_set(conf, backend, noboot)
 local missing, locked = 0, {}
 for _, n in ipairs(names) do
     local rec = index[n]
@@ -257,7 +268,10 @@ if missing > 0 then
     os.exit(1)
 end
 
-local kernel_variant, kpkgs = resolve.kernel(conf, backend)
+local kernel_variant, kpkgs
+if not noboot then
+    kernel_variant, kpkgs = resolve.kernel(conf, backend)
+end
 local total = 0
 for _ in pairs(locked) do total = total + 1 end
 print(json.encode({
@@ -265,8 +279,8 @@ print(json.encode({
     kind = "kodos-generation",
     generation = generation,
     distro = backend.name,
-    kernel_variant = kernel_variant,
-    kernel = kpkgs[1] .. "-" .. locked[kpkgs[1]].version,
+    kernel_variant = kernel_variant or "",
+    kernel = kpkgs and kpkgs[1] and (kpkgs[1] .. "-" .. locked[kpkgs[1]].version) or "",
     packages = locked,
     flatpak = fp,
     locked_count = total,      -- full closure (requests + deps)

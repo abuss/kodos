@@ -838,9 +838,8 @@ func TestUserApplyStampActivateFarm(t *testing.T) {
 		t.Fatalf("user apply failed: %v\noutput:\n%s", err, out)
 	}
 	t.Logf("apply output:\n%s", out)
-	// closure lock pulls the backend base set alongside the declared
-	// package; map order decides N in "fetch N/14", so match on the tail.
-	if !strings.Contains(out, "/14: dummy 1.0-r0") {
+	// -noboot wants lock: only the declared package is fetched.
+	if !strings.Contains(out, "fetch 1/1: dummy 1.0-r0") {
 		t.Errorf("no fetch line in output:\n%s", out)
 	}
 	if !strings.Contains(out, "USER NOTE: skipped seeded packages not installable at user level yet: aur:quick") {
@@ -1145,6 +1144,13 @@ func TestUserApplyDependencyClosure(t *testing.T) {
 	// 697-package flood).
 	if _, ok := stamp.Packages["sysworld"]; ok {
 		t.Errorf("system-world package flooded the user lock")
+	}
+	// -noboot: the backend base/kernel/bootloader set boots nothing in a
+	// user profile: linux, grub & co. must stay out of the lock.
+	for _, boot := range []string{"linux-lts", "linux-firmware", "grub", "alpine-base", "mkinitfs"} {
+		if _, ok := stamp.Packages[boot]; ok {
+			t.Errorf("boot/base package %q joined the user lock", boot)
+		}
 	}
 	if strings.Contains(out, "sysworld") {
 		t.Errorf("system-world package fetched for the user profile:\n%s", out)

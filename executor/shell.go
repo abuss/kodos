@@ -40,7 +40,10 @@ type pkgWant struct{ name, version string }
 // system config would flood the wants closure with the entire system
 // world (proved on odin: a 15-name user profile locked 697 packages,
 // podman/binutils/kernel-world included). repoType only picks the
-// backend; indexes arrive explicitly as args.
+// backend; indexes arrive explicitly as args. -noboot additionally keeps
+// the backend base/kernel/bootloader set out of the closure: a wants
+// profile boots nothing, and on arch that set alone is linux + firmware
+// + base-meta (300+ MB).
 func lockWants(confDir string, indexes []string, wants []pkgWant, repoType string) (map[string]pkgPin, error) {
 	tmp, err := os.MkdirTemp("", "kodos-lock-wants-")
 	if err != nil {
@@ -80,7 +83,7 @@ func lockWants(confDir string, indexes []string, wants []pkgWant, repoType strin
 		return nil, err
 	}
 
-	lockArgs := append([]string{"0"}, indexes...)
+	lockArgs := append([]string{"0", "-noboot"}, indexes...)
 	lockArgs = append(lockArgs, "--", entryPath, layerPath)
 	lockOut, err := runLuaScript("lockfile.lua", lockArgs, confDir)
 	if err != nil {
