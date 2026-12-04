@@ -189,3 +189,49 @@ PATH instead of only the environment file, mirroring the system layout.
 
 Supersedes the environment-file PATH listing described above; everything
 else in this spec stands.
+
+## Addendum 2026-12-04 (odin): merged generation trees — the bin/lib farm is retired
+
+Live use broke the symlink farm: `meld` from `~/.local/usr/bin` died with
+`ModuleNotFoundError: No module named 'meld'`. Root cause: apps that locate
+themselves through `realpath(exe)` — python's `sys.prefix`, `$ORIGIN` sibling
+libraries across packages — always resolve a symlink farm into ONE isolated
+store entry. meld's modules live in meld's entry, python's prefix in
+python's; only a physically merged tree (what the system generation is)
+puts them in one place. A odin experiment proved both halves: hardlink-merge
+python+meld trees → `import meld.conf` OK; then the `#!/usr/bin/python3`
+absolute shebang still pinned the system interpreter → rewriting it to the
+generation's python fixed it end-to-end.
+
+Changes, superseding the farm addendum's stamp/PATH details:
+
+- **Single user store.** A user profile ALWAYS fetches into
+  `~/.cache/kodos/store` — every pin, declared AND transitive. The
+  two-store warm reuse is retired: `/kod` and `/home` are separate
+  devices on odin (hardlinks EXDEV), and the merged tree must hardlink
+  from one filesystem. Cost: ~1GB re-fetch per profile; home disks have
+  the room, /kod (823M on odin) does not.
+- **stampUserUsr merges whole `usr/` trees**: walk each pinned entry's
+  store `usr/` (sorted by name), `MkdirAll` for dirs (dirs MERGE — the
+  python3.14/meld collision becomes a real merge), `os.Link` for files
+  (no data duplication), recreate package-internal symlinks verbatim,
+  irregular files skipped. FILE collisions stay first-wins by sorted
+  name + `NOTE: <pkg> <ver>: usr/<rel> already provided by <pkg>`.
+  Hardlink failure (exotic XDG_CACHE_HOME on another device) degrades to
+  symlink with one loud NOTE.
+- **Shebang rewrite**: regular files in `gen/usr/bin` and
+  `gen/usr/local/bin` whose first line is `#!` + an absolute
+  `/usr/bin/…` or `/bin/…` interpreter get the interpreter path replaced
+  by `<genRoot>/current/usr/bin/<interp>` — only when the profile
+  provides that interpreter; `#!/usr/bin/env …` scripts are left alone
+  (PATH leads with the farm). The rewrite is a private copy: store
+  entries stay pristine and shared.
+- **PATH gains `~/.local/usr/local/bin`** (the merged tree keeps the
+  original `usr/local/bin` layout instead of folding it into `bin`).
+- `kodos user shell` plans the FARM dirs, so shell and login session see
+  exactly the same merged tree.
+
+Still unfixable at user level, by design: apps with absolute data lookups
+(glib schemas under `/usr/share/glib-2.0/schemas`, node's global
+`/usr/lib/node_modules`) — those need a system install. The merged tree
+is what makes everything reachable via the profile's own prefix work.

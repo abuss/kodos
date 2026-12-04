@@ -22,9 +22,9 @@ import (
 
 var userSystemConfigPath = "/etc/kodos/config.lua"
 
-// the system generations store is read-only input for the user level: warm
-// store reuse wins over re-fetching into the user cache store.
-const userSystemStore = "/kod/store"
+// user-level installs keep their own store under $HOME/.cache/kodos/store:
+// the merged generation trees hardlink from it, and hardlinks cannot cross
+// filesystems, so the system /kod/store is never part of a user profile.
 
 type userRepo struct {
 	name, repoType, mirror, src string
@@ -187,15 +187,18 @@ func userApply(args []string) error {
 	}
 
 	// Task 5: fetch, stamp, activate. The generation lives under the user's
-	// own ~/.kodos/generation; the system store under /kod/store is read
-	// only (warm reuse), user downloads go to $HOME/.cache/kodos/store.
+	// own ~/.kodos/generation and its usr tree hardlinks into the user store
+	// at $HOME/.cache/kodos/store, so that store must hold EVERY locked
+	// package: hardlinks cannot cross filesystems, and /kod/store usually
+	// lives on another device (proved EXDEV on odin). The system store is no
+	// longer reused for user profiles; it stays read-only and unrelated.
 	userStore := shellStorePath(os.Geteuid(), "", os.Getenv("XDG_CACHE_HOME"), home)
-	fetchVers := make(map[string]string, len(uc.Packages))
-	for _, pkg := range uc.Packages {
-		if isRealDir(filepath.Join(userSystemStore, pkg.Name, pins[pkg.Name].Version)) {
-			continue
-		}
-		fetchVers[pkg.Name] = pins[pkg.Name].Version
+	// Every pin — declared AND transitive — must exist in the user store,
+	// since the merged tree hardlinks only from there. fetchMissing skips
+	// entries already present, so repeat applies stay warm per package.
+	fetchVers := make(map[string]string, len(pins))
+	for name, p := range pins {
+		fetchVers[name] = p.Version
 	}
 	if len(fetchVers) > 0 {
 		x := &executor{
@@ -274,7 +277,7 @@ func userApply(args []string) error {
 		}
 	}
 
-	if err := stampUserUsr(genDir, userSystemStore, userStore, pins); err != nil {
+	if err := stampUserUsr(genDir, userStore, pins); err != nil {
 		return err
 	}
 
@@ -471,19 +474,18 @@ func userShell(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	userStore := shellStorePath(os.Geteuid(), "", os.Getenv("XDG_CACHE_HOME"), home)
-	bins, err := userShellPlan(home, userStore)
+	bins, err := userShellPlan(home)
 	if err != nil {
 		return err
 	}
 	return execWithBinDirs(bins, fs.Args())
 }
 
-// userShellPlan lists the store bin dirs for the current user generation's
-// manifest pins (two-store lookup, system store first per package). BROKEN
-// or absent alias and an unreadable generation.json all return a named
-// error pointing at kodos user apply — nothing is guessed.
-func userShellPlan(home, userStore string) ([]string, error) {
+// userShellPlan lists the farm bin dirs for the current user generation: the
+// same merged usr tree the login shell sees via ~/.kodos/environment, so
+// prefix-resolving apps behave identically here. BROKEN or absent alias
+// returns a named error pointing at kodos user apply — nothing is guessed.
+func userShellPlan(home string) ([]string, error) {
 	genRoot := filepath.Join(home, ".kodos", "generation")
 	cur, why := currentGeneration(home, genRoot)
 	if cur < 0 {
@@ -492,11 +494,13 @@ func userShellPlan(home, userStore string) ([]string, error) {
 		}
 		return nil, fmt.Errorf("user shell: %s (run kodos user apply)", why)
 	}
-	meta, err := loadMetadata(filepath.Join(genRoot, strconv.Itoa(cur), "generation.json"))
-	if err != nil {
-		return nil, fmt.Errorf("user shell: generation %d manifest is missing or corrupt (run kodos user apply): %v", cur, err)
+	var bins []string
+	for _, rel := range []string{".local/usr/bin", ".local/usr/local/bin"} {
+		if d := filepath.Join(home, filepath.FromSlash(rel)); lexists(d) {
+			bins = append(bins, d)
+		}
 	}
-	return userBinDirs(userSystemStore, userStore, meta.Packages), nil
+	return bins, nil
 }
 
 // activateFarm manages the ~/.kodos home farm. old and new hold farm-relative
@@ -551,52 +555,140 @@ func activateFarm(home string, genDir string, old, new []string) (refused []stri
 	return refused, nil
 }
 
-// stampUserUsr fills the generation's own usr/bin and usr/lib trees: one
-// symlink per entry found in each locked package's store bin/lib dirs — same
-// two-store warm-reuse rule as userBinDirs. Directories (firmware/,
-// pkgconfig/) get one subtree link each. A name carried by two packages goes
-// to the first by sorted package name per tree; the losers get a NOTE. The
-// trees always exist, so the ~/.local/usr link never dangles. Consumers find
-// libraries through the static LD_LIBRARY_PATH line: a full usr mirror would
-// not help, because absolute /usr paths cannot be redirected without root
-// (the system gets away with full trees only via activation bind-mounts).
-func stampUserUsr(genDir, systemStore, userStore string, pins map[string]pkgPin) error {
+// stampUserUsr fills the generation's usr tree as a PHYSICAL merge of every
+// locked package's whole store usr/ tree — hardlinks, no data copied. This
+// mirrors the system generation on purpose: apps that locate themselves via
+// realpath(exe) (python's sys.prefix, $ORIGIN siblings across packages) only
+// work in a merged tree; a symlink farm always resolves them into one
+// isolated store entry, which is what broke meld on odin (#14 review).
+// Directories merge; a FILE carried by two packages goes to the first by
+// sorted name, losers get a NOTE. Hardlinks need store and generation on one
+// filesystem (both under $HOME by default); absolute /usr lookups (gsettings
+// schemas, node's global modules) stay system-level-only, unfixable without
+// root. The generation's tree is always fresh, so stamping never sees
+// previous generations' patches.
+func stampUserUsr(genDir, userStore string, pins map[string]pkgPin) error {
 	names := make([]string, 0, len(pins))
 	for name := range pins {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	for _, tree := range []struct {
-		dst  string
-		srcs []string
-	}{
-		{"bin", []string{"usr/bin", "usr/local/bin"}},
-		{"lib", []string{"usr/lib", "usr/lib64"}},
-	} {
-		dst := filepath.Join(genDir, "usr", tree.dst)
-		if err := os.MkdirAll(dst, 0755); err != nil {
+	owner := make(map[string]string)
+	linkFails := 0
+	for _, name := range names {
+		v := pins[name].Version
+		root := filepath.Join(userStore, name, v, "usr")
+		if err := filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
+			if err != nil {
+				if os.IsNotExist(err) {
+					return filepath.SkipDir // no store entry at all
+				}
+				if fi != nil && fi.IsDir() {
+					return filepath.SkipDir
+				}
+				return err
+			}
+			rel, err := filepath.Rel(root, p)
+			if err != nil || rel == "." {
+				return err
+			}
+			dst := filepath.Join(genDir, "usr", rel)
+			switch {
+			case fi.IsDir():
+				return os.MkdirAll(dst, 0755) // dirs MERGE: both trees' contents land inside
+			case fi.Mode()&os.ModeSymlink != 0:
+				tgt, err := os.Readlink(p)
+				if err != nil {
+					return err
+				}
+				return os.Symlink(tgt, dst) // relative targets resolve inside the tree
+			case fi.Mode()&os.ModeType != 0:
+				return nil // irregular file (fifo, device): package noise, skip
+			}
+			if prev, dup := owner[rel]; dup {
+				fmt.Printf("NOTE: %s %s: usr/%s already provided by %s\n", name, v, filepath.ToSlash(rel), prev)
+				return nil
+			}
+			owner[rel] = name
+			if err := os.Link(p, dst); err != nil {
+				if errors.Is(err, os.ErrExist) {
+					return nil
+				}
+				if err := os.Symlink(p, dst); err != nil && !errors.Is(err, os.ErrExist) {
+					return err
+				}
+				linkFails++
+			}
+			return nil
+		}); err != nil {
 			return err
 		}
-		owner := make(map[string]string)
-		for _, name := range names {
-			v := pins[name].Version
-			store := shellStore(systemStore, userStore, name, v)
-			for _, sub := range tree.srcs {
-				src := filepath.Join(store, name, v, sub)
-				entries, err := os.ReadDir(src)
-				if err != nil {
-					continue // this store entry carries no such dir
-				}
-				for _, e := range entries {
-					if prev, dup := owner[e.Name()]; dup {
-						fmt.Printf("NOTE: %s %s: %s %s already provided by %s\n", name, v, tree.dst, e.Name(), prev)
-						continue
-					}
-					owner[e.Name()] = name
-					if err := os.Symlink(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())); err != nil && !errors.Is(err, os.ErrExist) {
-						return err
-					}
-				}
+	}
+	if linkFails > 0 {
+		fmt.Printf("NOTE: %d files symlinked instead of hardlinked: store and home are on different filesystems, apps that resolve their own location may fail\n", linkFails)
+	}
+	return patchShebangs(filepath.Join(genDir, "usr"))
+}
+
+// patchShebangs rewrites absolute interpreter shebangs in the generation's
+// bin trees to that interpreter inside the generation, addressed through the
+// current alias (~/.kodos/generation/current/usr/bin/<interp>). Distros pin
+// interpreters by absolute path (meld ships #!/usr/bin/python3), which at
+// user level would always run the SYSTEM interpreter and miss the profile's
+// modules even in a merged tree. Only when the profile provides the
+// interpreter; "#!/usr/bin/env X" scripts are left alone (PATH already
+// leads with the farm). The rewrite is a private copy: store entries stay
+// untouched and shareable.
+func patchShebangs(genUsr string) error {
+	binBase := filepath.Join(genUsr, "bin")
+	aliasBin := filepath.Join(filepath.Dir(genUsr), "..", "current", "usr", "bin")
+	for _, dir := range []string{binBase, filepath.Join(genUsr, "local", "bin")} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() || e.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			p := filepath.Join(dir, e.Name())
+			data, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			if !strings.HasPrefix(string(data), "#!") {
+				continue
+			}
+			nl := strings.IndexByte(string(data), '\n')
+			if nl < 0 {
+				continue // one-line file with no newline: leave it
+			}
+			toks := strings.Fields(string(data[2:nl]))
+			if len(toks) == 0 || !strings.HasPrefix(toks[0], "/") {
+				continue
+			}
+			if d := filepath.Dir(toks[0]); d != "/usr/bin" && d != "/bin" {
+				continue
+			}
+			base := filepath.Base(toks[0])
+			if base == "env" || !lexists(filepath.Join(binBase, base)) {
+				continue // the profile does not provide this interpreter
+			}
+			toks[0] = filepath.Join(aliasBin, base)
+			out := append([]byte("#!"+strings.Join(toks, " ")), data[nl:]...)
+			tmp := p + ".kodosstamp"
+			mode, err := os.Stat(p)
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(tmp, out, 0600); err != nil {
+				return err
+			}
+			if err := os.Chmod(tmp, mode.Mode().Perm()); err != nil {
+				return err
+			}
+			if err := os.Rename(tmp, p); err != nil {
+				return err
 			}
 		}
 	}
@@ -630,48 +722,16 @@ func activateUserUsr(home, genRoot string) error {
 	return os.Symlink(filepath.Join(genRoot, "current", "usr"), path)
 }
 
-// userBinDirs lists store bin directories for the locked packages,
-// system-store first per package (warm reuse wins), package names sorted.
-func userBinDirs(systemStore, userStore string, pins map[string]pkgPin) []string {
-	names := make([]string, 0, len(pins))
-	for name := range pins {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	vers := make(map[string]string, len(pins))
-	for _, name := range names {
-		vers[name] = pins[name].Version
-	}
-	// Keep the line sh-simple: only dirs that actually exist can go in PATH.
-	var dirs []string
-	for _, n := range names {
-		for _, sub := range []string{"usr/bin", "usr/local/bin"} {
-			dir := filepath.Join(shellStore(systemStore, userStore, n, vers[n]), n, vers[n], sub)
-			if lexists(dir) {
-				dirs = append(dirs, dir)
-			}
-		}
-	}
-	return dirs
-}
-
 // environmentLine renders ~/.kodos/environment: static PATH and
-// LD_LIBRARY_PATH lines aimed at the generation's bin/lib trees
+// LD_LIBRARY_PATH lines aimed at the generation's merged usr trees
 // (~/.local/usr/**, retargeted by the alias flip), so the file never changes
 // across apply/rollback. The ${VAR:+...} guards matter: an empty path
 // element means the current directory to POSIX shells and to the dynamic
 // linker alike. A missing PATH dir is harmless, so REFUSED .local/usr needs
 // no special case.
 func environmentLine() string {
-	return "export PATH=\"$HOME/.local/usr/bin${PATH:+:$PATH}\"\n" +
+	return "export PATH=\"$HOME/.local/usr/bin:$HOME/.local/usr/local/bin${PATH:+:$PATH}\"\n" +
 		"export LD_LIBRARY_PATH=\"$HOME/.local/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\n"
-}
-
-func shellStore(systemStore, userStore, name, version string) string {
-	if isRealDir(filepath.Join(systemStore, name, version)) {
-		return systemStore
-	}
-	return userStore
 }
 
 // userGenerations lists the canonical numeric generation dirs under genRoot,

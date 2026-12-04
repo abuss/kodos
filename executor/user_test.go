@@ -675,41 +675,6 @@ func TestActivateFarm(t *testing.T) {
 	}
 }
 
-func TestUserBinDirsOrder(t *testing.T) {
-	tmp := t.TempDir()
-	userStore := filepath.Join(tmp, "userstore")
-	sysStore := filepath.Join(tmp, "sysstore")
-	for _, pkg := range []string{"sl", "zsh"} {
-		for _, sub := range []string{"usr/bin", "usr/local/bin"} {
-			if err := os.MkdirAll(filepath.Join(userStore, pkg, "1.0-r0", sub), 0o755); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	// warm system copy of sl (usr/bin only): that package resolves system-first
-	if err := os.MkdirAll(filepath.Join(sysStore, "sl", "1.0-r0", "usr/bin"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	pins := map[string]pkgPin{
-		"zsh": {Version: "1.0-r0"},
-		"sl":  {Version: "1.0-r0"},
-	}
-	got := userBinDirs(sysStore, userStore, pins)
-	want := []string{
-		filepath.Join(sysStore, "sl", "1.0-r0", "usr/bin"),
-		filepath.Join(userStore, "zsh", "1.0-r0", "usr/bin"),
-		filepath.Join(userStore, "zsh", "1.0-r0", "usr/local/bin"),
-	}
-	if len(got) != len(want) {
-		t.Fatalf("dirs = %v, want %v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("dirs = %v, want %v", got, want)
-		}
-	}
-}
-
 func TestUserPruneGenerations(t *testing.T) {
 	genRoot := filepath.Join(t.TempDir(), "generation")
 	for _, n := range []int{1, 2, 3, 4, 5, 6, 7} {
@@ -818,7 +783,7 @@ func TestUserApplyStampActivateFarm(t *testing.T) {
 	backendPkgs := []string{"alpine-base", "dbus", "e2fsprogs", "efibootmgr",
 		"grub", "grub-efi", "linux-firmware", "linux-lts", "mkinitfs",
 		"musl-locales", "musl-locales-lang", "openrc", "tzdata"}
-	apks := []string{writeApkFixture(t, stage, "dummy", "1.0-r0", "usr/bin/dummy-hello")}
+	apks := []string{writeApkFixture(t, stage, "dummy", "1.0-r0", "usr/bin/dummy-hello", "usr/lib/libdummy.so")}
 	for _, p := range backendPkgs {
 		apks = append(apks, writeApkFixture(t, stage, p, "1.0-r0"))
 	}
@@ -944,18 +909,26 @@ func TestUserApplyStampActivateFarm(t *testing.T) {
 		t.Errorf("bin farm has no usr/lib tree: %v", err)
 	}
 
-	// bin farm: ~/.local/usr is a managed symlink into the current gen's
-	// usr tree, whose per-binary links resolve into the user store
+	// usr farm: ~/.local/usr is a managed symlink into the current gen's
+	// MERGED usr tree; its files are hardlinks into the user store entry
 	usrLink := filepath.Join(home, ".local", "usr")
 	if fi, err := os.Lstat(usrLink); err != nil || fi.Mode()&os.ModeSymlink == 0 {
 		t.Errorf("~/.local/usr not a symlink: %v %v", fi, err)
 	}
 	bin := filepath.Join(usrLink, "bin", "dummy-hello")
 	if _, err := os.ReadFile(bin); err != nil {
-		t.Errorf("bin farm dummy-hello: %v", err)
+		t.Errorf("usr farm dummy-hello: %v", err)
 	}
-	if abs, _ := filepath.EvalSymlinks(bin); abs != filepath.Join(userStore, "dummy", "1.0-r0", "usr", "bin", "dummy-hello") {
-		t.Errorf("bin farm resolves to %s, want the store entry", abs)
+	gi, err := os.Stat(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	si, err := os.Stat(filepath.Join(userStore, "dummy", "1.0-r0", "usr", "bin", "dummy-hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(gi, si) {
+		t.Errorf("farm dummy-hello is not a hardlink into the user store entry")
 	}
 
 	// foreign real file at a managed rel: REFUSED + .kodosnew + apply continues
@@ -1050,63 +1023,108 @@ func TestUserApplyStampActivateFarm(t *testing.T) {
 }
 
 func TestEnvironmentLine(t *testing.T) {
-	want := "export PATH=\"$HOME/.local/usr/bin${PATH:+:$PATH}\"\n" +
+	want := "export PATH=\"$HOME/.local/usr/bin:$HOME/.local/usr/local/bin${PATH:+:$PATH}\"\n" +
 		"export LD_LIBRARY_PATH=\"$HOME/.local/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\n"
 	if got := environmentLine(); got != want {
 		t.Errorf("environmentLine = %q, want %q", got, want)
 	}
 }
 
-// TestStampUserUsrCollision pins the farm stamp: per-entry links into the
-// generation's usr/bin and usr/lib trees resolve into the store entries, and
-// a name carried by two packages goes to the first package by sorted name
-// (owners tracked per tree: same-name bin+lib entries coexist).
-func TestStampUserUsrCollision(t *testing.T) {
+// TestStampUserUsrMerge pins the merged-tree stamp: files land as HARDLINKS
+// into the generation's usr tree (same inode as the store entry), directories
+// merge across packages, a file carried twice goes to the first by sorted
+// name with a NOTE for the loser, package-internal symlinks are recreated,
+// and absolute interpreter shebangs are rewritten to the generation's own
+// interpreter through the current alias (only when the profile provides it).
+func TestStampUserUsrMerge(t *testing.T) {
 	tmp := t.TempDir()
 	userStore := filepath.Join(tmp, "store")
-	for _, pv := range [][2]string{{"aaa", "1.0"}, {"bbb", "2.0"}} {
-		for _, rel := range []string{"usr/bin/shared", "usr/bin/" + pv[0] + "-only",
-			"usr/lib/libshared.so", "usr/lib/" + pv[0] + "-only.so", "usr/lib/libdir"} {
-			p := filepath.Join(userStore, pv[0], pv[1], rel)
-			if rel == "usr/lib/libdir" {
-				if err := os.MkdirAll(p, 0o755); err != nil {
-					t.Fatal(err)
-				}
-				continue // subtree link: dir itself must be linked
-			}
-			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(p, []byte(pv[0]+"\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
+	put := func(pkg, ver, rel, content string) {
+		t.Helper()
+		p := filepath.Join(userStore, pkg, ver, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o755); err != nil {
+			t.Fatal(err)
 		}
 	}
+	for _, pv := range [][2]string{{"aaa", "1.0"}, {"bbb", "2.0"}} {
+		put(pv[0], pv[1], "usr/bin/shared", pv[0]+"\n")
+		put(pv[0], pv[1], "usr/bin/"+pv[0]+"-only", pv[0]+"\n")
+		put(pv[0], pv[1], "usr/lib/libshared.so", pv[0]+"\n")
+		put(pv[0], pv[1], "usr/lib/python3.14/site-packages/"+pv[0]+".py", pv[0]+"\n")
+	}
+	put("aaa", "1.0", "usr/bin/python3", "interpreter-standin\n")
+	put("aaa", "1.0", "usr/bin/needs-interp", "#!/usr/bin/python3 -s\nprint('hi')\n")
+	put("bbb", "2.0", "usr/bin/foreign-interp", "#!/usr/bin/ruby\nputs 1\n")
+	if err := os.Symlink("shared", filepath.Join(userStore, "aaa", "1.0", "usr", "bin", "lnk")); err != nil {
+		t.Fatal(err)
+	}
+
 	genDir := filepath.Join(tmp, "gen")
 	pins := map[string]pkgPin{"bbb": {Version: "2.0"}, "aaa": {Version: "1.0"}}
-	if err := stampUserUsr(genDir, filepath.Join(tmp, "sysstore"), userStore, pins); err != nil {
-		t.Fatalf("stampUserUsr: %v", err)
+	out, err := runCaptured(t, func() error { return stampUserUsr(genDir, userStore, pins) })
+	if err != nil {
+		t.Fatalf("stampUserUsr: %v\n%s", err, out)
 	}
-	wins := []struct{ link, want string }{
-		{"usr/bin/shared", filepath.Join(userStore, "aaa", "1.0", "usr", "bin", "shared")},
-		{"usr/lib/libshared.so", filepath.Join(userStore, "aaa", "1.0", "usr", "lib", "libshared.so")},
-		{"usr/lib/libdir", filepath.Join(userStore, "aaa", "1.0", "usr", "lib", "libdir")},
-	}
-	for _, w := range wins {
-		target, err := os.Readlink(filepath.Join(genDir, w.link))
+
+	// hardlinked into the tree (same inode as the winning store entry), NOT symlinked
+	owner := map[string]string{"usr/bin/shared": "aaa", "usr/bin/aaa-only": "aaa",
+		"usr/bin/bbb-only": "bbb", "usr/lib/libshared.so": "aaa"}
+	for rel, pkg := range owner {
+		gi, err := os.Stat(filepath.Join(genDir, filepath.FromSlash(rel)))
 		if err != nil {
-			t.Errorf("%s link: %v", w.link, err)
+			t.Errorf("%s: %v", rel, err)
 			continue
 		}
-		if target != w.want {
-			t.Errorf("%s -> %s, want %s (sorted-name first wins)", w.link, target, w.want)
+		if gi.Mode()&os.ModeSymlink != 0 {
+			t.Errorf("%s: symlink, want hardlink", rel)
+		}
+		si, err := os.Stat(filepath.Join(userStore, pkg, pins[pkg].Version, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !os.SameFile(gi, si) {
+			t.Errorf("%s: not a hardlink into %s's store entry", rel, pkg)
 		}
 	}
-	for _, rel := range []string{"usr/bin/aaa-only", "usr/bin/bbb-only",
-		"usr/lib/aaa-only.so", "usr/lib/bbb-only.so"} {
-		if _, err := os.Stat(filepath.Join(genDir, rel)); err != nil {
-			t.Errorf("%s missing: %v", rel, err)
+	// directories MERGE: one python3.14 dir carries both packages' files
+	for _, rel := range []string{"usr/lib/python3.14/site-packages/aaa.py",
+		"usr/lib/python3.14/site-packages/bbb.py"} {
+		if _, err := os.Stat(filepath.Join(genDir, filepath.FromSlash(rel))); err != nil {
+			t.Errorf("merged dir lost %s: %v", rel, err)
 		}
+	}
+	// collision NOTE for the loser
+	if !strings.Contains(out, "NOTE: bbb 2.0: usr/bin/shared already provided by aaa") {
+		t.Errorf("no collision NOTE in output:\n%s", out)
+	}
+	// package-internal symlink recreated verbatim
+	if tgt, err := os.Readlink(filepath.Join(genDir, "usr", "bin", "lnk")); err != nil || tgt != "shared" {
+		t.Errorf("lnk -> %q, %v; want -> shared", tgt, err)
+	}
+	// shebang rewrite: profile provides python3 (rewritten through the alias,
+	// flags kept, exec bit kept); ruby it does not (left untouched)
+	patched, err := os.ReadFile(filepath.Join(genDir, "usr", "bin", "needs-interp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "#!" + filepath.Join(tmp, "current", "usr", "bin", "python3") + " -s\nprint('hi')\n"
+	if string(patched) != want {
+		t.Errorf("patched shebang = %q, want %q", string(patched), want)
+	}
+	if fi, err := os.Stat(filepath.Join(genDir, "usr", "bin", "needs-interp")); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Errorf("patched file mode = %v, want 0755", fi.Mode())
+	}
+	untouched, err := os.ReadFile(filepath.Join(genDir, "usr", "bin", "foreign-interp"))
+	if err != nil || !strings.HasPrefix(string(untouched), "#!/usr/bin/ruby") {
+		t.Errorf("foreign-interp modified: %q, %v", string(untouched), err)
+	}
+	// the store entry behind the rewritten file stays pristine
+	pristine, err := os.ReadFile(filepath.Join(userStore, "aaa", "1.0", "usr", "bin", "needs-interp"))
+	if err != nil || !strings.HasPrefix(string(pristine), "#!/usr/bin/python3 -s") {
+		t.Errorf("store entry modified by rewrite: %q, %v", string(pristine), err)
 	}
 }
 
@@ -1350,34 +1368,39 @@ func TestUserRollbackPreviousSkipsUnreadable(t *testing.T) {
 	}
 }
 
-// TestUserShellPlan pins the user shell manifest contract: a BROKEN or absent
-// current alias, or an unreadable generation.json, yields a named error that
-// points at kodos user apply (nothing is guessed); the happy path returns the
-// two-store bin dirs for the manifest pins (the userBinDirs lookup).
+// TestUserShellPlan pins the user shell contract: a BROKEN or absent current
+// alias yields a named error that points at kodos user apply (nothing is
+// guessed); otherwise the plan is the farm bin dirs — the same merged usr
+// tree the login shell sees via ~/.kodos/environment.
 func TestUserShellPlan(t *testing.T) {
 	home := t.TempDir()
 	genRoot := filepath.Join(home, ".kodos", "generation")
-	userStore := filepath.Join(home, ".cache", "kodos", "store")
 
 	// never applied: absent alias is an error that names kodos user apply
-	if _, err := userShellPlan(home, userStore); err == nil || !strings.Contains(err.Error(), "kodos user apply") {
+	if _, err := userShellPlan(home); err == nil || !strings.Contains(err.Error(), "kodos user apply") {
 		t.Errorf("no alias: got %v; want error naming kodos user apply", err)
 	}
 
 	writeUserGen(t, genRoot, 3, map[string]pkgPin{"sl": {Version: "5.05-6"}}, nil)
+	if err := os.MkdirAll(filepath.Join(genRoot, "3", "usr", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink("3", filepath.Join(genRoot, "current")); err != nil {
 		t.Fatal(err)
 	}
-	bindir := filepath.Join(userStore, "sl", "5.05-6", "usr", "bin")
-	if err := os.MkdirAll(bindir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(home, ".local"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	bins, err := userShellPlan(home, userStore)
+	if err := os.Symlink(filepath.Join(genRoot, "current", "usr"), filepath.Join(home, ".local", "usr")); err != nil {
+		t.Fatal(err)
+	}
+	bins, err := userShellPlan(home)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(bins) != 1 || bins[0] != bindir {
-		t.Errorf("bins = %v; want [%s]", bins, bindir)
+	wantBin := filepath.Join(home, ".local", "usr", "bin")
+	if len(bins) != 1 || bins[0] != wantBin {
+		t.Errorf("bins = %v; want [%s]", bins, wantBin)
 	}
 
 	// BROKEN alias: same named-error contract
@@ -1387,21 +1410,7 @@ func TestUserShellPlan(t *testing.T) {
 	if err := os.Symlink("9", filepath.Join(genRoot, "current")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := userShellPlan(home, userStore); err == nil || !strings.Contains(err.Error(), "kodos user apply") {
+	if _, err := userShellPlan(home); err == nil || !strings.Contains(err.Error(), "kodos user apply") {
 		t.Errorf("broken alias: got %v; want error naming kodos user apply", err)
-	}
-
-	// current alias resolves but generation.json is corrupt: named error
-	if err := os.Remove(filepath.Join(genRoot, "current")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("3", filepath.Join(genRoot, "current")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(genRoot, "3", "generation.json"), []byte("{not json"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := userShellPlan(home, userStore); err == nil || !strings.Contains(err.Error(), "kodos user apply") {
-		t.Errorf("corrupt manifest: got %v; want error naming kodos user apply", err)
 	}
 }
