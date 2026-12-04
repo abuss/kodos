@@ -189,7 +189,7 @@ func userApply(args []string) error {
 	for _, pkg := range uc.Packages {
 		wants = append(wants, pkgWant{name: pkg.Name, version: pkg.Version})
 	}
-	pins, err := lockWants(systemEntry, systemDir, indexes, wants)
+	pins, err := lockWants(systemDir, indexes, wants, repoType)
 	if err != nil {
 		return err
 	}

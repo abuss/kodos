@@ -1060,6 +1060,7 @@ func TestUserApplyDependencyClosure(t *testing.T) {
 	apks := []string{
 		writeApkFixtureDepends(t, stage, "app", "1.0-r0", "libx", "usr/bin/app-tool"),
 		writeApkFixture(t, stage, "libx", "1.0-r0", "usr/bin/libx-tool"),
+		writeApkFixture(t, stage, "sysworld", "1.0-r0", "usr/bin/sysworld-tool"),
 	}
 	for _, p := range backendPkgs {
 		apks = append(apks, writeApkFixture(t, stage, p, "1.0-r0"))
@@ -1086,7 +1087,7 @@ func TestUserApplyDependencyClosure(t *testing.T) {
 	if login == "" {
 		login = filepath.Base(home)
 	}
-	sysLua := fmt.Sprintf(`return { repos = { base = { type = "apk", mirror = %q, branches = { "main" } } }, system = { host_name = "test", locale = { default = "en_US.UTF-8" } }, boot = { bootloader = { type = "grub", efi = true, timeout = 10 } }, storage = { devices = { unused = { device = "/dev/null", type = "gpt", partitions = { { name = "u", size = "1G", type = "8300", filesystem = "ext4" } } } } }, generations = { storage = "store", root = "/kod" }, packages = {}, users = { %s = { name = %q, group = "users", environment = { packages = {} } } } }`, srv.URL+"/v3.24", login, login)
+	sysLua := fmt.Sprintf(`return { repos = { base = { type = "apk", mirror = %q, branches = { "main" } } }, system = { host_name = "test", locale = { default = "en_US.UTF-8" } }, boot = { bootloader = { type = "grub", efi = true, timeout = 10 } }, storage = { devices = { unused = { device = "/dev/null", type = "gpt", partitions = { { name = "u", size = "1G", type = "8300", filesystem = "ext4" } } } } }, generations = { storage = "store", root = "/kod" }, packages = { { repo = "base", name = "sysworld" } }, users = { %s = { name = %q, group = "users", environment = { packages = {} } } } }`, srv.URL+"/v3.24", login, login)
 	if err := os.WriteFile(sysCfg, []byte(sysLua), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1137,6 +1138,19 @@ func TestUserApplyDependencyClosure(t *testing.T) {
 	}
 	if pin, ok := stamp.Packages["libx"]; !ok || pin.Version != "1.0-r0" {
 		t.Errorf("stamp packages = %+v, want libx pinned", stamp.Packages)
+	}
+
+	// the SYSTEM world's packages are not the user's closure: a system-only
+	// package must never be fetched or stamped into the profile (the odin
+	// 697-package flood).
+	if _, ok := stamp.Packages["sysworld"]; ok {
+		t.Errorf("system-world package flooded the user lock")
+	}
+	if strings.Contains(out, "sysworld") {
+		t.Errorf("system-world package fetched for the user profile:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".local", "usr", "bin", "sysworld-tool")); err == nil {
+		t.Errorf("system-world tool merged into the user usr tree")
 	}
 
 	// two file entries claiming the same path: refused, no generation

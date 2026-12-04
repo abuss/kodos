@@ -30,12 +30,18 @@ import (
 
 type pkgWant struct{ name, version string }
 
-// lockWants resolves package names through a scratch config layer. The
-// returned pins are the FULL locked closure — declared plus transitive
-// depends: consumers (kodos shell, user apply's merged-tree stamp) must
-// have every dependency's store entry, not just the requests'. Each
-// requested name must resolve.
-func lockWants(entry, confDir string, indexes []string, wants []pkgWant) (map[string]pkgPin, error) {
+// lockWants resolves package names into their FULL locked closure —
+// declared plus transitive depends: consumers (kodos shell, user apply's
+// merged-tree stamp) must have every dependency's store entry, not just
+// the requests'. Each requested name must resolve.
+//
+// The lock's ENTRY config is a minimal schema-valid stub, never the real
+// system config: config layers MERGE package lists, so entering with the
+// system config would flood the wants closure with the entire system
+// world (proved on odin: a 15-name user profile locked 697 packages,
+// podman/binutils/kernel-world included). repoType only picks the
+// backend; indexes arrive explicitly as args.
+func lockWants(confDir string, indexes []string, wants []pkgWant, repoType string) (map[string]pkgPin, error) {
 	tmp, err := os.MkdirTemp("", "kodos-lock-wants-")
 	if err != nil {
 		return nil, err
@@ -57,8 +63,25 @@ func lockWants(entry, confDir string, indexes []string, wants []pkgWant) (map[st
 		return nil, err
 	}
 
+	branches := `branches = { "main" }, `
+	if repoType == "arch" {
+		branches = `branches = { "core", "extra" }, `
+	}
+	entryPath := filepath.Join(tmp, "lock-entry.lua")
+	entrySrc := fmt.Sprintf(`return {
+  repos = { base = { type = %q, mirror = "file://lock-stub", %s} },
+  system = { host_name = "lock-stub", locale = { default = "C.UTF-8" } },
+  boot = { bootloader = { type = "grub", efi = true, timeout = 10 } },
+  storage = { devices = { stub = { device = "/dev/null", type = "gpt", partitions = { { name = "u", size = "1G", type = "8300", filesystem = "ext4" } } } } },
+  generations = { storage = "store", root = "/kod" },
+  packages = {},
+}`, repoType, branches)
+	if err := os.WriteFile(entryPath, []byte(entrySrc), 0o600); err != nil {
+		return nil, err
+	}
+
 	lockArgs := append([]string{"0"}, indexes...)
-	lockArgs = append(lockArgs, "--", entry, layerPath)
+	lockArgs = append(lockArgs, "--", entryPath, layerPath)
 	lockOut, err := runLuaScript("lockfile.lua", lockArgs, confDir)
 	if err != nil {
 		return nil, fmt.Errorf("lock: %w", err)
@@ -255,7 +278,7 @@ func cmdShell(args []string) error {
 			os.Setenv("KODOS_APK", apkAbs)
 			defer os.Unsetenv("KODOS_APK")
 		}
-		locked, err := lockWants(entry, confDir, indexes, layer)
+		locked, err := lockWants(confDir, indexes, layer, repoType)
 		if err != nil {
 			return err
 		}
