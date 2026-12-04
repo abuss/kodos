@@ -67,11 +67,15 @@ dir via the existing layer-provenance mechanism):
 ## Layering (existing mechanism, no new merge code)
 
 `kodos user apply` extracts `users.$(id -un).environment` from the system config
-(when present and readable) into a temp seed layer, then runs the same `generate.lua`
-with layers `[seed, ~/.config/kodos/config.lua]` — last layer wins (user overrides
-root's seed). Both layers schema-validated. The machine's repos/mirrors/branches are
-read from the system generated stream exactly like `kodos shell` does
-(`reposFromStream`); the user layer's extra repos are appended on top (above).
+(when present and readable) into a temp seed layer, then merges it with
+`~/.config/kodos/config.lua` — user wins per key: **packages merge additively**
+(seed first, user appended; on a name collision the user entry replaces the
+seed's, so its pin/repo choice wins), `files` merge per entry name, extra
+`repos` append on top. Additive packages are safe because seed packages are
+already installed system-wide by system apply — mirroring them into the user
+profile costs a store entry, never loses a binary. Both layers schema-validated.
+The machine's repos/mirrors/branches are read from the system generated stream
+exactly like `kodos shell` does (`reposFromStream`).
 
 **Activation is one-directional and never implicit**: system `kodos apply` never
 reads, resolves, or activates any user profile — it keeps its current `users.<name>`

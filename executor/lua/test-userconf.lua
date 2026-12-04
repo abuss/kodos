@@ -57,16 +57,18 @@ assert(out:find('"src": "/tmp/mine"', 1, true), "user-only repos not used")
 
 out = run([[{
   users = { alice = { environment = {
-    packages = { { repo = "base", name = "seed-one" }, { repo = "base", name = "seed-two" } },
+    packages = { { repo = "base", name = "seed-one" }, { repo = "base", name = "dup" } },
     files = { shared = { path = ".old", content = "old" }, kept = { path = ".kept", content = "seed" } }
   } } }
 }]], [[{
-  packages = { { repo = "base", name = "replacement" } },
+  packages = { { repo = "base", name = "dup", version = "9" }, { repo = "base", name = "added" } },
   files = { shared = { path = ".new", content = "new" }, added = { path = ".added", content = "user" } }
 }]])
-assert(out:find('"name": "replacement"', 1, true), "user packages did not replace seed packages")
-assert(not out:find('"seed-one"', 1, true) and not out:find('"seed-two"', 1, true),
-    "package replacement retained seed entries")
+assert(out:find('"name": "seed-one"', 1, true), "seed packages dropped: packages must merge additively")
+assert(out:find('"name": "added"', 1, true), "user packages missing from merged list")
+local _, dup_count = out:gsub('"name": "dup"', "")
+assert(dup_count == 1, "name collision not deduped (found " .. dup_count .. " dup entries)")
+assert(out:find('"version": "9"', 1, true), "user entry did not win the name collision")
 assert(out:find('"path": ".new"', 1, true) and out:find('"path": ".kept"', 1, true)
     and out:find('"path": ".added"', 1, true), "files were not merged per key")
 assert(not out:find('"path": ".old"', 1, true), "user file did not replace colliding seed file")

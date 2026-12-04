@@ -33,23 +33,34 @@ user = user or {}
 -- by system apply, never by us — we only read packages/files/repos). Its
 -- aur/flatpak entries are admin-authored and can't install at user level
 -- yet: skip them with a note rather than failing the whole user profile.
-local merged = {}
-if user.packages ~= nil then
-    merged.packages = user.packages
-else
-    merged.packages = {}
-    local skipped = {}
-    for _, p in ipairs(seed.packages or {}) do
-        if type(p) == "table" and (p.repo == "aur" or p.repo == "flatpak") then
-            skipped[#skipped + 1] = p.repo .. ":" .. tostring(p.name)
-        else
-            merged.packages[#merged.packages + 1] = p
-        end
+-- Packages merge ADDITIVELY (seed first, user appended), like system layers:
+-- seed packages are already installed system-wide, so mirroring them into
+-- the user profile costs a store entry, never loses a binary. On a name
+-- collision the USER entry wins (its pin/repo choice overrides the seed's).
+local merged = { packages = {} }
+local byName = {}
+local skipped = {}
+local function add(pkg)
+    merged.packages[#merged.packages + 1] = pkg
+    if type(pkg) == "table" then byName[pkg.name] = #merged.packages end
+end
+for _, p in ipairs(seed.packages or {}) do
+    if type(p) == "table" and (p.repo == "aur" or p.repo == "flatpak") then
+        skipped[#skipped + 1] = p.repo .. ":" .. tostring(p.name)
+    else
+        add(p)
     end
-    if #skipped > 0 then
-        io.stderr:write("USER NOTE: skipped seeded packages not installable at user level yet: "
-            .. table.concat(skipped, ", ") .. "\n")
+end
+for _, p in ipairs(user.packages or {}) do
+    if type(p) == "table" and byName[p.name] then
+        merged.packages[byName[p.name]] = p
+    else
+        add(p)
     end
+end
+if #skipped > 0 then
+    io.stderr:write("USER NOTE: skipped seeded packages not installable at user level yet: "
+        .. table.concat(skipped, ", ") .. "\n")
 end
 
 merged.files = {}
