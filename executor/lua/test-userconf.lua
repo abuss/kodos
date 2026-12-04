@@ -97,15 +97,18 @@ end
 must_fail("{}", [[{ repos = { remote = { type = "apk", mirror = "https://nope", branches = { "main" } } } }]],
     "USER ERROR: $.repos.remote: remote user repos cannot be fetched yet: give the repo a src directory")
 
-for _, repo in ipairs({ "aur", "flatpak" }) do
-    must_fail("{}", '{ packages = { { repo = "' .. repo .. '", name = "bad" } } }',
-        "SCHEMA ERROR: $.packages[1]: aur/flatpak packages are system-level for now")
-end
+-- #48: aur/flatpak tags are valid at user level now; userconf only carries
+-- them (AUR names get built into the user store at apply, flatpak ids go
+-- to the user's own flatpak instance).
+out = run("{}", [[{ packages = { { repo = "aur", name = "quick" },
+                                   { repo = "flatpak", name = "org.test.App" } } }]])
+assert(out:find('"quick"', 1, true), "user aur package dropped")
+assert(out:find('org.test.App', 1, true), "user flatpak package dropped")
 
 -- Real system seed shape (odin's /etc/kodos/config.lua): the environment is
 -- a superset — config/services/dotfiles belong to the system home layer —
 -- and its packages may carry aur entries. Neither may break userconf; aur
--- seed entries are skipped from the merged list.
+-- seed entries flow into the merged list (#48).
 out = run([[{
   users = { alice = { environment = {
     packages = { { repo = "base", name = "sl" }, { repo = "aur", name = "quickemu" } },
@@ -115,7 +118,7 @@ out = run([[{
   } } }
 }]])
 assert(out:find('"name": "sl"', 1, true), "seed base packages lost from system-shape environment")
-assert(not out:find('quickemu', 1, true), "aur seed package not skipped")
+assert(out:find('quickemu', 1, true), "aur seed package not carried into the merge")
 assert(not out:find('"config"', 1, true) and not out:find('"services"', 1, true)
     and not out:find('"dotfiles"', 1, true), "system home-layer seed keys leaked into user profile")
 
@@ -126,6 +129,7 @@ out = run([[{
   } } }
 }]], [[{ packages = { { repo = "base", name = "user-pkg" } } }]])
 assert(out:find('"name": "user-pkg"', 1, true), "system-shape seed broke user-declared packages")
+assert(out:find('only-aur', 1, true), "aur-only seed entry not carried into the merge")
 
 must_fail("{}", nil,
     "USER ERROR: no user config () and no users.alice.environment seed")

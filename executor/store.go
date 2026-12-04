@@ -958,6 +958,17 @@ func (s *system) pruneGenerations(keep int, protect []int) error {
 		}
 	}
 
+	// userGenRefs: entries claimed by user-level profiles must never be
+	// GC'd (see below), and an unparseable user stamp fails closed the
+	// whole store GC, same as an unparseable survivor.
+	userRefs, ok := s.userGenRefs()
+	if !ok {
+		return s.pruneGenDirs(existingGens, survivorMap)
+	}
+	for ref := range userRefs {
+		survivorRefs[ref] = true
+	}
+
 	// Collect pkg@version refs owned by pruned gens (but not survivors)
 	pruneRefs := map[string]bool{}
 	for _, g := range existingGens {
@@ -993,6 +1004,43 @@ func (s *system) pruneGenerations(keep int, protect []int) error {
 	}
 
 	return nil
+}
+
+// userGenRefs: the pkg@version refs claimed by user-level kodos
+// generations (<home>/.kodos/generation/<N>/generation.json). The system
+// store GC does not otherwise see them, but /kod/store CAN be referenced
+// from user profiles: pre-per-user-store generations hardlinked into it,
+// and root-run kodos shell pins land there. ok=false when a numbered user
+// generation exists whose stamp does not parse — the caller then skips
+// store GC entirely (fail-closed, same pattern as system survivors).
+func (s *system) userGenRefs() (map[string]bool, bool) {
+	refs := map[string]bool{}
+	for _, homes := range []string{filepath.Join(s.chroot, "home"), filepath.Join(s.chroot, "root")} {
+		people, err := os.ReadDir(homes)
+		if err != nil {
+			continue
+		}
+		for _, p := range people {
+			genRoot := filepath.Join(homes, p.Name(), ".kodos", "generation")
+			gens, err := os.ReadDir(genRoot)
+			if err != nil {
+				continue
+			}
+			for _, g := range gens {
+				if _, err := strconv.Atoi(g.Name()); err != nil {
+					continue // "current" alias and anything non-numeric
+				}
+				r, ok := readGenPackages(filepath.Join(genRoot, g.Name()))
+				if !ok {
+					return refs, false
+				}
+				for ref := range r {
+					refs[ref] = true
+				}
+			}
+		}
+	}
+	return refs, true
 }
 
 // pruneGenDirs removes generation directories not in survivorMap.

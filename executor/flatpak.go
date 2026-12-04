@@ -54,3 +54,21 @@ func (e *executor) installFlatpak(act map[string]any) error {
 	}
 	return nil
 }
+
+// userInstallFlatpak installs user-scoped apps (#48): flatpak's native
+// --user instance (~/.local/share/flatpak), remote mirroring the system
+// config's repos.flatpak. Apps are STATE — no store entry, no pin, no
+// farm involvement — and install-only, exactly like the system path.
+// Runs after farm activation with the farm's bin on PATH: a user profile
+// may carry the flatpak binary itself.
+func userInstallFlatpak(remote, url string, ids []string) error {
+	if out, err := shRun(fmt.Sprintf("flatpak remote-add --user --if-not-exists %s %s", remote, url)); err != nil {
+		return fmt.Errorf("user flatpak remote %s: %s", remote, strings.TrimSpace(out))
+	}
+	fmt.Printf("  flatpak install --user %s: %s\n", remote, strings.Join(ids, " "))
+	script := fmt.Sprintf("flatpak install -y --noninteractive --user %s %s", remote, strings.Join(ids, " "))
+	if out, err := shRun(script); err != nil {
+		return fmt.Errorf("user flatpak install: %s", strings.TrimSpace(out))
+	}
+	return nil
+}

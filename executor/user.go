@@ -186,8 +186,16 @@ func userApply(args []string) error {
 	}
 	indexes = append(indexes, extra...)
 	wants := make([]pkgWant, 0, len(uc.Packages))
+	var aurNames, flatpakIDs []string
 	for _, pkg := range uc.Packages {
-		wants = append(wants, pkgWant{name: pkg.Name, version: pkg.Version})
+		switch pkg.Repo {
+		case "aur":
+			aurNames = append(aurNames, pkg.Name) // built, never index-locked
+		case "flatpak":
+			flatpakIDs = append(flatpakIDs, pkg.Name) // state, not packages
+		default:
+			wants = append(wants, pkgWant{name: pkg.Name, version: pkg.Version})
+		}
 	}
 	pins, err := lockWants(systemDir, indexes, wants, repoType)
 	if err != nil {
@@ -230,8 +238,27 @@ func userApply(args []string) error {
 			return err
 		}
 	}
+	// AUR wants (#48): build before stamping so the farm walks the fresh
+	// store entries like any other package. PATH gains the farm's bin dir:
+	// toolchains (git, fakeroot, gcc) come from the host system OR an
+	// already-active user profile — #13's rule, no bootstrap chains.
+	if len(aurNames) > 0 {
+		farmBin := filepath.Join(home, ".local", "usr", "bin")
+		os.Setenv("PATH", farmBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		aurPins, err := userBuildAur(filepath.Join(home, ".cache", "kodos", "build"), userStore, af.Distro, aurNames)
+		if err != nil {
+			return err
+		}
+		for name, p := range aurPins {
+			pins[name] = p
+		}
+	}
 	for _, pkg := range uc.Packages {
-		fmt.Printf("pin %s %s\n", pkg.Name, pins[pkg.Name].Version)
+		// flatpak ids never pin (state, not store entries), and AUR names
+		// whose build failed already warned: print what actually has a pin.
+		if p, ok := pins[pkg.Name]; ok {
+			fmt.Printf("pin %s %s\n", pkg.Name, p.Version)
+		}
 	}
 
 	genRoot := filepath.Join(home, ".kodos", "generation")
@@ -347,6 +374,30 @@ func userApply(args []string) error {
 	if err := os.WriteFile(filepath.Join(home, ".kodos", "environment"),
 		[]byte(environmentLine()), 0644); err != nil {
 		return err
+	}
+
+	// flatpak wants (#48): AFTER activation on purpose — the flatpak binary
+	// may itself come from the freshly activated farm (PATH already carries
+	// it). The remote is the SYSTEM config's repos.flatpak, surfaced via
+	// generate's configure_flatpak_remote action: one remote authority,
+	// matching the system-side "flatpak without repos.flatpak is an error"
+	// rule (a user cannot declare remotes: repos.flatpak is not a valid
+	// user repo type).
+	if len(flatpakIDs) > 0 {
+		remoteName, remoteURL := "", ""
+		for _, a := range af.Actions {
+			if a["op"] == "configure_flatpak_remote" {
+				remoteName, _ = a["name"].(string)
+				remoteURL, _ = a["url"].(string)
+				break
+			}
+		}
+		if remoteName == "" {
+			return fmt.Errorf("user flatpak: system config declares no repos.flatpak remote (needed for %s)", strings.Join(flatpakIDs, ", "))
+		}
+		if err := userInstallFlatpak(remoteName, remoteURL, flatpakIDs); err != nil {
+			return err
+		}
 	}
 	fmt.Printf("generation %d active (%d packages)\n", n, len(pins))
 

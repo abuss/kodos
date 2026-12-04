@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -193,48 +194,135 @@ func (e *executor) installAurPackages(act map[string]any) error {
 			continue
 		}
 
-		arts, _ := filepath.Glob(filepath.Join(abs, "*.pkg.tar.zst"))
-		if len(arts) == 0 {
-			fmt.Printf("WARNING: aur %s: makepkg produced no artifact\n", name)
-			continue
+		harvested, err := harvestAurArtifacts(abs, e.s.store(),
+			func(pname, pver, checksum string) { e.pinAur(pname, pver, checksum) })
+		if err != nil {
+			return err
 		}
-		for _, art := range arts {
-			base := filepath.Base(art)
-			if strings.HasSuffix(base, "-debug.pkg.tar.zst") || strings.Contains(base, "-debug-") {
-				continue // debug splits bloat every generation for nobody
-			}
-			pname, pver, parch, err := aurPkgInfo(art)
-			if err != nil {
-				return fmt.Errorf("aur harvest: %w", err)
-			}
-			b, err := os.ReadFile(art)
-			if err != nil {
-				return err
-			}
-			sum := sha256.Sum256(b)
-			checksum := hex.EncodeToString(sum[:])
-			dst := filepath.Join(e.s.store(), pname, pver)
-			if !isRealDir(dst) {
-				rf, err := os.Open(art)
-				if err != nil {
-					return err
-				}
-				if err := os.MkdirAll(dst, 0o755); err != nil {
-					rf.Close()
-					return err
-				}
-				err = unpackArchStream(rf, dst, pname)
-				rf.Close()
-				if err != nil {
-					return fmt.Errorf("aur harvest %s: %w", base, err)
-				}
-				fmt.Printf("  aur harvested %s %s\n", pname, pver)
-			}
-			e.pinAur(pname, pver, checksum)
-			_ = parch
+		if harvested == 0 {
+			fmt.Printf("WARNING: aur %s: makepkg produced no artifact\n", name)
 		}
 	}
 	return nil
+}
+
+// harvestAurArtifacts unpacks the .pkg.tar.zst artifacts makepkg left in
+// buildDir into storeDir and pins each one (shared by the system chroot
+// path and the user-level path, #48). Debug splits are skipped: they bloat
+// every generation for nobody. Returns the number of usable artifacts.
+func harvestAurArtifacts(buildDir, storeDir string, pin func(name, version, checksum string)) (int, error) {
+	arts, _ := filepath.Glob(filepath.Join(buildDir, "*.pkg.tar.zst"))
+	count := 0
+	for _, art := range arts {
+		base := filepath.Base(art)
+		if strings.HasSuffix(base, "-debug.pkg.tar.zst") || strings.Contains(base, "-debug-") {
+			continue
+		}
+		pname, pver, _, err := aurPkgInfo(art)
+		if err != nil {
+			return count, fmt.Errorf("aur harvest: %w", err)
+		}
+		b, err := os.ReadFile(art)
+		if err != nil {
+			return count, err
+		}
+		sum := sha256.Sum256(b)
+		checksum := hex.EncodeToString(sum[:])
+		dst := filepath.Join(storeDir, pname, pver)
+		if !isRealDir(dst) {
+			rf, err := os.Open(art)
+			if err != nil {
+				return count, err
+			}
+			if err := os.MkdirAll(dst, 0o755); err != nil {
+				rf.Close()
+				return count, err
+			}
+			err = unpackArchStream(rf, dst, pname)
+			rf.Close()
+			if err != nil {
+				return count, fmt.Errorf("aur harvest %s: %w", base, err)
+			}
+			fmt.Printf("  aur harvested %s %s\n", pname, pver)
+		}
+		pin(pname, pver, checksum)
+		count++
+	}
+	return count, nil
+}
+
+// shRun runs a shell command directly on THIS host (no chroot/su: the
+// user-level paths already run as the requesting, non-root user).
+func shRun(script string) (string, error) {
+	b, err := exec.Command("/bin/sh", "-c", script).CombinedOutput()
+	return string(b), err
+}
+
+// userBuildAur builds AUR wants for a user profile (#48): the same
+// clone+makepkg+harvest machinery as installAurPackages, re-aimed at
+// user-writable places — build dirs under buildRoot (~/.cache/kodos/build),
+// artifacts into the per-user store, and generation stamping/farming pick
+// the pins up like any other package. #13's rules carry over verbatim:
+// makedepends and the toolchain (git, fakeroot, gcc...) must ALREADY be on
+// PATH — host system or already-active user farm — no bootstrap chains.
+// Build/clone failures warn and skip (apply continues, system parity);
+// harvest errors abort.
+func userBuildAur(buildRoot, userStore, distro string, names []string) (map[string]pkgPin, error) {
+	pins := map[string]pkgPin{}
+	if distro != "arch" {
+		fmt.Printf("WARNING: user aur: AUR is arch-only — skipped %s\n", strings.Join(names, ", "))
+		return pins, nil
+	}
+	if err := os.MkdirAll(buildRoot, 0o755); err != nil {
+		return nil, err
+	}
+	for _, name := range names {
+		dir := filepath.Join(buildRoot, name)
+		clone := fmt.Sprintf("(git clone --depth=1 https://aur.archlinux.org/%s.git %q 2>/dev/null || git -C %q pull --ff-only)", name, dir, dir)
+		if out, err := shRun(clone); err != nil {
+			fmt.Printf("WARNING: aur %s: clone/update failed: %s\n", name, strings.TrimSpace(out))
+			continue
+		}
+		pb, _ := os.ReadFile(filepath.Join(dir, "PKGBUILD"))
+		verDir := filepath.Join(userStore, name)
+		stored := ""
+		if ents, err := os.ReadDir(verDir); err == nil && len(ents) > 0 {
+			stored = ents[len(ents)-1].Name() // one version per pkg under AUR harvest
+		}
+		if !aurNeedsBuild(string(pb), stored) {
+			fmt.Printf("aur %s: up to date (%s)\n", name, stored)
+			pins[name] = pkgPin{Version: stored, Repo: "aur", Arch: "x86_64"}
+			continue
+		}
+		// --config, not the builder's ~/.makepkg.conf the system path wrote:
+		// here HOME is the user's real home and must not be touched.
+		mkconf := filepath.Join(buildRoot, "makepkg.conf")
+		if err := os.WriteFile(mkconf, []byte("BUILDENV=(!debug)\n"), 0o644); err != nil {
+			return nil, err
+		}
+		// --nodeps: same rationale as installAurPackages (makepkg's dep check
+		// asks pacman, and kodos IS the package manager).
+		build := fmt.Sprintf("cd %q && makepkg -c --noconfirm --skipinteg --ignorearch --nodeps --config %q", dir, mkconf)
+		fmt.Printf("  aur build %s\n", name)
+		if out, err := shRun(build); err != nil {
+			lines := strings.Split(strings.TrimSpace(out), "\n")
+			if len(lines) > 6 {
+				lines = lines[len(lines)-6:]
+			}
+			fmt.Printf("WARNING: aur %s: build failed:\n%s\n", name, strings.Join(lines, "\n"))
+			continue
+		}
+		harvested, err := harvestAurArtifacts(dir, userStore, func(pname, pver, checksum string) {
+			pins[pname] = pkgPin{Version: pver, Checksum: checksum, Repo: "aur", Arch: "x86_64"}
+		})
+		if err != nil {
+			return nil, err
+		}
+		if harvested == 0 {
+			fmt.Printf("WARNING: aur %s: makepkg produced no artifact\n", name)
+		}
+	}
+	return pins, nil
 }
 
 // pinAur records the built package in the generation metadata so linking,
