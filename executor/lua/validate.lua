@@ -273,6 +273,12 @@ function M.validateUser(env)
             end
             if escaped then
                 errs[#errs + 1] = "$.files." .. name .. ".path: must stay inside $HOME"
+            elseif path == "" then
+                errs[#errs + 1] = "$.files." .. name .. ".path: must not be empty"
+            elseif path == ".local/usr" or path:sub(1, 11) == ".local/usr/"
+                or path == ".kodos" or path:sub(1, 7) == ".kodos/" then
+                errs[#errs + 1] = "$.files." .. name
+                    .. ".path: reserved for kodos user apply (would clobber the profile itself)"
             end
         end
     end

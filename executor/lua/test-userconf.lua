@@ -87,6 +87,15 @@ must_fail("{}", [[{ files = { bad = { path = "/absolute", content = "x" } } }]],
     "SCHEMA ERROR: $.files.bad.path: must stay inside $HOME")
 must_fail("{}", [[{ files = { bad = { path = "a/../outside", content = "x" } } }]],
     "SCHEMA ERROR: $.files.bad.path: must stay inside $HOME")
+must_fail("{}", [[{ files = { bad = { path = "", content = "x" } } }]],
+    "SCHEMA ERROR: $.files.bad.path: must not be empty")
+for _, bad in ipairs({ ".local/usr", ".local/usr/bin/tool", ".kodos", ".kodos/generation/9" }) do
+    must_fail("{}", '{ files = { bad = { path = "' .. bad .. '", content = "x" } } }',
+        "SCHEMA ERROR: $.files.bad.path: reserved for kodos user apply (would clobber the profile itself)")
+end
+
+must_fail("{}", [[{ repos = { remote = { type = "apk", mirror = "https://nope", branches = { "main" } } } }]],
+    "USER ERROR: $.repos.remote: remote user repos cannot be fetched yet: give the repo a src directory")
 
 for _, repo in ipairs({ "aur", "flatpak" }) do
     must_fail("{}", '{ packages = { { repo = "' .. repo .. '", name = "bad" } } }',

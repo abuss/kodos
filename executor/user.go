@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 var userSystemConfigPath = "/etc/kodos/config.lua"
@@ -58,6 +59,13 @@ type userRepoJSON struct {
 }
 
 func cmdUser(args []string) error {
+	if os.Geteuid() == 0 {
+		// root would route the user store at /kod/store (shellStorePath's
+		// root rule): user apply would then FETCH into the system store and
+		// its generation-counted prune would DELETE live system entries.
+		// User installs live entirely in the invoking user's HOME.
+		return fmt.Errorf("user: refusing to run as root (user installs never use /kod/store; for the system profile use: kodos apply)")
+	}
 	if len(args) == 0 {
 		return fmt.Errorf("usage: kodos user <apply|status|rollback|shell>")
 	}
@@ -230,6 +238,13 @@ func userApply(args []string) error {
 	if err := os.MkdirAll(genRoot, 0755); err != nil {
 		return err
 	}
+	// One apply/rollback at a time: concurrent runs would race
+	// nextGeneration, stamping, the alias flip, and the prune.
+	unlock, err := generationLock(genRoot)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	current := filepath.Join(genRoot, "current")
 	oldGen, _ := os.Readlink(current) // "" means no alias (yet)
 
@@ -238,7 +253,16 @@ func userApply(args []string) error {
 		return err
 	}
 	genDir := filepath.Join(genRoot, strconv.Itoa(n))
-	if err := os.MkdirAll(filepath.Join(genDir, "home"), 0755); err != nil {
+	// Build under a scratch name and rename only when COMPLETE: a failed
+	// or interrupted apply can never leave a half-merged generation that
+	// status lists and rollback happily activates (".staging" never parses
+	// as a generation number, so pruning and numbering ignore leftovers).
+	stageDir := genDir + ".staging"
+	if err := os.RemoveAll(stageDir); err != nil {
+		return err
+	}
+	defer os.RemoveAll(stageDir) // no-op once the rename below consumes it
+	if err := os.MkdirAll(filepath.Join(stageDir, "home"), 0755); err != nil {
 		return err
 	}
 	meta := metadata{SchemaVersion: 1, Generation: n, Distro: af.Distro, Packages: pins, KernelArgs: []string{}}
@@ -246,7 +270,7 @@ func userApply(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(genDir, "generation.json"), append(metaJSON, '\n'), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(stageDir, "generation.json"), append(metaJSON, '\n'), 0644); err != nil {
 		return err
 	}
 	// rels are the farm-relative paths from the config (the Lua table keys
@@ -258,17 +282,28 @@ func userApply(args []string) error {
 		rels = append(rels, f.Path)
 	}
 	sort.Strings(rels)
+	for i := 1; i < len(rels); i++ {
+		if rels[i] == rels[i-1] {
+			return fmt.Errorf("files: two entries claim the same path %q (winner would be arbitrary)", rels[i])
+		}
+	}
 	for _, rel := range rels {
 		f := byPath[rel]
+		if rel == "" {
+			return fmt.Errorf("files: empty path")
+		}
 		mode := os.FileMode(0644)
 		if f.Mode != "" {
 			m, err := strconv.ParseInt(f.Mode, 8, 32) // "0600" is a valid base-8 literal
 			if err != nil {
 				return fmt.Errorf("file %s: bad mode %q (octal string, e.g. \"0600\")", rel, f.Mode)
 			}
+			if m < 0 || m > 0o7777 {
+				return fmt.Errorf("file %s: mode %q out of range (octal 0..7777)", rel, f.Mode)
+			}
 			mode = os.FileMode(m)
 		}
-		path := filepath.Join(genDir, "home", rel)
+		path := filepath.Join(stageDir, "home", rel)
 		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 			return err
 		}
@@ -277,7 +312,10 @@ func userApply(args []string) error {
 		}
 	}
 
-	if err := stampUserUsr(genDir, userStore, pins); err != nil {
+	if err := stampUserUsr(stageDir, userStore, pins); err != nil {
+		return err
+	}
+	if err := os.Rename(stageDir, genDir); err != nil {
 		return err
 	}
 
@@ -310,6 +348,7 @@ func userApply(args []string) error {
 		[]byte(environmentLine()), 0644); err != nil {
 		return err
 	}
+	fmt.Printf("generation %d active (%d packages)\n", n, len(pins))
 
 	// Flat 5 total generations: prunePlan's keep window counts UNPROTECTED
 	// generations, and the new gen n is protected, so the window is 4.
@@ -407,6 +446,12 @@ func userRollback(args []string) error {
 	if len(gens) == 0 {
 		return fmt.Errorf("no readable generations under %s", genRoot)
 	}
+	// serialize against a concurrent apply (alias flip vs stamp/prune)
+	unlock, err := generationLock(genRoot)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	target, err := rollbackTarget(cur, n, gens, nil)
 	if err != nil {
 		return err
@@ -499,6 +544,11 @@ func userShellPlan(home string) ([]string, error) {
 		if d := filepath.Join(home, filepath.FromSlash(rel)); lexists(d) {
 			bins = append(bins, d)
 		}
+	}
+	if len(bins) == 0 && lexists(filepath.Join(genRoot, "current", "usr")) {
+		// the profile exists but the entry link is missing or foreign
+		// (REFUSED at apply): do not exec a silently profile-less shell
+		fmt.Fprintln(os.Stderr, "NOTE: ~/.local/usr is missing or foreign: the user profile is not on PATH (see REFUSED output of kodos user apply)")
 	}
 	return bins, nil
 }
@@ -652,18 +702,24 @@ func patchShebangs(genUsr string) error {
 				continue
 			}
 			p := filepath.Join(dir, e.Name())
-			data, err := os.ReadFile(p)
+			// cheap probe first: only the first 512 bytes decide whether a
+			// patch is needed, so multi-MB ELF binaries are never slurped
+			head := make([]byte, 512)
+			f, err := os.Open(p)
 			if err != nil {
 				return err
 			}
-			if !strings.HasPrefix(string(data), "#!") {
+			n, _ := io.ReadFull(f, head)
+			f.Close()
+			probe := string(head[:n])
+			if !strings.HasPrefix(probe, "#!") {
 				continue
 			}
-			nl := strings.IndexByte(string(data), '\n')
+			nl := strings.IndexByte(probe, '\n')
 			if nl < 0 {
 				continue // one-line file with no newline: leave it
 			}
-			toks := strings.Fields(string(data[2:nl]))
+			toks := strings.Fields(probe[2:nl])
 			if len(toks) == 0 || !strings.HasPrefix(toks[0], "/") {
 				continue
 			}
@@ -673,6 +729,11 @@ func patchShebangs(genUsr string) error {
 			base := filepath.Base(toks[0])
 			if base == "env" || !lexists(filepath.Join(binBase, base)) {
 				continue // the profile does not provide this interpreter
+			}
+			// rewrite is a private copy (the shared store entry stays pristine)
+			data, err := os.ReadFile(p)
+			if err != nil {
+				return err
 			}
 			toks[0] = filepath.Join(aliasBin, base)
 			out := append([]byte("#!"+strings.Join(toks, " ")), data[nl:]...)
@@ -704,9 +765,11 @@ func patchShebangs(genUsr string) error {
 func activateUserUsr(home, genRoot string) error {
 	path := filepath.Join(home, ".local", "usr")
 	if target, err := os.Readlink(path); err == nil {
-		if strings.HasPrefix(target, genRoot+"/") {
+		if target == filepath.Join(genRoot, "current", "usr") {
 			return nil
 		}
+		// a symlink anywhere else — even into some generation's home/ tree
+		// (a files.path trick) — is not OUR wiring: refuse, never follow
 		fmt.Printf("REFUSED .local/usr\n")
 		return nil
 	}
@@ -799,6 +862,21 @@ func flipAlias(current, target string) error {
 		return err
 	}
 	return os.Rename(tmp, current)
+}
+
+// generationLock takes an exclusive advisory lock on <genRoot>/.lock for
+// the lifetime of the returned func: apply and rollback must not interleave
+// (nextGeneration, stamping, the alias flip and the prune all race otherwise).
+func generationLock(genRoot string) (func(), error) {
+	f, err := os.OpenFile(filepath.Join(genRoot, ".lock"), os.O_CREATE|os.O_RDWR, 0644)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { f.Close() }, nil
 }
 
 func userPruneGenerations(genRoot string, keep int, protect []int) error {

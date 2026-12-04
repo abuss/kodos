@@ -30,7 +30,11 @@ import (
 
 type pkgWant struct{ name, version string }
 
-// lockWants resolves package names through a scratch config layer.
+// lockWants resolves package names through a scratch config layer. The
+// returned pins are the FULL locked closure — declared plus transitive
+// depends: consumers (kodos shell, user apply's merged-tree stamp) must
+// have every dependency's store entry, not just the requests'. Each
+// requested name must resolve.
 func lockWants(entry, confDir string, indexes []string, wants []pkgWant) (map[string]pkgPin, error) {
 	tmp, err := os.MkdirTemp("", "kodos-lock-wants-")
 	if err != nil {
@@ -63,12 +67,11 @@ func lockWants(entry, confDir string, indexes []string, wants []pkgWant) (map[st
 	if err := json.Unmarshal([]byte(lockOut), &lm); err != nil {
 		return nil, fmt.Errorf("parse lock output: %w", err)
 	}
-	pins := make(map[string]pkgPin, len(wants))
+	pins := lm.Packages
 	for _, w := range wants {
-		if lm.Packages[w.name].Version == "" {
+		if pins[w.name].Version == "" {
 			return nil, fmt.Errorf("shell: %s resolved to nothing in the repo indexes", w.name)
 		}
-		pins[w.name] = lm.Packages[w.name]
 	}
 	return pins, nil
 }

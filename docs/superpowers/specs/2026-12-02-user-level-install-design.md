@@ -251,3 +251,26 @@ With those, meld passes every version check and finally dies on
 absolute path baked into the package's build-time generated `meld.conf`.
 That joins the known ceiling list: such paths only work through the
 system activation's bind mounts.
+
+## Addendum 2026-12-04 (review round): dependency closure + hardening
+
+The odin note above — "Arch resolves NOTHING for a package" — was wrong:
+it was a bug. `lockWants` ran the full closure lock but threw away
+everything except the declared names. Fixed: user apply (and `kodos
+shell`) now pin and fetch the ENTIRE locked closure, so declaring `meld`
+alone pulls gtk3/python-gobject/&c. automatically.
+
+Also from review:
+- `kodos user` refuses to run as root: root would route the user store
+  at /kod/store (fetch in, prune delete — live system data).
+- generations are built under `<n>.staging` and renamed only when
+  complete: a failed apply can never leave an activatable half-gen.
+- apply/rollback serialize on an flock at `<genRoot>/.lock`.
+- `files.path` may not target the machinery itself (`.local/usr`,
+  `.kodos` and under, empty); duplicate paths and out-of-range modes
+  are errors; the managed `~/.local/usr` link is ONLY an exact link to
+  `generation/current/usr` — anything else there is REFUSED.
+- user-layer repos with mirror/branches but no `src` are rejected:
+  fetch cannot target a remote user repo yet (seed-passthrough repos
+  unaffected).
+- shebang probing reads 512 bytes, not whole binaries.

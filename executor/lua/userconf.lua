@@ -110,6 +110,14 @@ for k, v in pairs(user.repos or {}) do
         io.stderr:write("USER ERROR: repos are append-only: cannot redefine " .. k .. "\n")
         os.exit(1)
     end
+    -- A user repo with mirror/branches but no src directory would lock
+    -- fine but fetch from the SYSTEM mirror (wrong URL, 404 at apply).
+    if type(v) == "table" and (v.mirror ~= nil or v.branches ~= nil)
+        and (v.src == nil or v.src == "") then
+        io.stderr:write("USER ERROR: $.repos." .. k
+            .. ": remote user repos cannot be fetched yet: give the repo a src directory\n")
+        os.exit(1)
+    end
     merged.repos[k] = v
 end
 

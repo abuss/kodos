@@ -545,6 +545,13 @@ func runApkIndex(t *testing.T, apkTools, out string, apks []string) {
 // the same staging build/mkrepo.sh uses, and returns its path.
 func writeApkFixture(t *testing.T, dir, name, version string, contentPaths ...string) string {
 	t.Helper()
+	return writeApkFixtureDepends(t, dir, name, version, "", contentPaths...)
+}
+
+// writeApkFixtureDepends adds a .PKGINFO depend line so lockfile.lua's
+// closure lock pulls the dependency in (pins C1's full-closure fix).
+func writeApkFixtureDepends(t *testing.T, dir, name, version, depends string, contentPaths ...string) string {
+	t.Helper()
 	path := filepath.Join(dir, name+"-"+version+".apk")
 	f, err := os.Create(path)
 	if err != nil {
@@ -556,6 +563,9 @@ func writeApkFixture(t *testing.T, dir, name, version string, contentPaths ...st
 	pkginfo := "pkgname = " + name + "\npkgver = " + version +
 		"\narch = x86_64\nsize = 4096\npkgdesc = kodos test fixture package" +
 		"\nurl = https://example.com\nbuilddate = 1700000000\npackager = kodos\n"
+	if depends != "" {
+		pkginfo += "depend = " + depends + "\n"
+	}
 	if err := tw.WriteHeader(&tar.Header{Name: ".PKGINFO", Mode: 0o644, Size: int64(len(pkginfo))}); err != nil {
 		t.Fatal(err)
 	}
@@ -828,7 +838,9 @@ func TestUserApplyStampActivateFarm(t *testing.T) {
 		t.Fatalf("user apply failed: %v\noutput:\n%s", err, out)
 	}
 	t.Logf("apply output:\n%s", out)
-	if !strings.Contains(out, "fetch 1/1: dummy 1.0-r0") {
+	// closure lock pulls the backend base set alongside the declared
+	// package; map order decides N in "fetch N/14", so match on the tail.
+	if !strings.Contains(out, "/14: dummy 1.0-r0") {
 		t.Errorf("no fetch line in output:\n%s", out)
 	}
 	if !strings.Contains(out, "USER NOTE: skipped seeded packages not installable at user level yet: aur:quick") {
@@ -1019,6 +1031,181 @@ func TestUserApplyStampActivateFarm(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(home, ".greeting")); err != nil || string(b) != "hi from kodos\n" {
 		t.Errorf("farm link broken after self-heal: %q %v", b, err)
+	}
+}
+
+// TestUserApplyDependencyClosure pins C1: user apply must lock and fetch
+// the FULL dependency closure, not just the declared names: "app" alone
+// must pull its depend "libx" into the store and merge it into the gen
+// usr tree. It also pins the files-stage refusals: two entries claiming
+// one path, and an out-of-range octal mode.
+func TestUserApplyDependencyClosure(t *testing.T) {
+	apkTools, err := filepath.Abs(filepath.Join("..", "vm", "apk-tools-static"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(apkTools); err != nil {
+		t.Skipf("offline apk tool unavailable: %v", err)
+	}
+	t.Setenv("KODOS_APK", apkTools)
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", "")
+
+	stage := t.TempDir()
+	backendPkgs := []string{"alpine-base", "dbus", "e2fsprogs", "efibootmgr",
+		"grub", "grub-efi", "linux-firmware", "linux-lts", "mkinitfs",
+		"musl-locales", "musl-locales-lang", "openrc", "tzdata"}
+	apks := []string{
+		writeApkFixtureDepends(t, stage, "app", "1.0-r0", "libx", "usr/bin/app-tool"),
+		writeApkFixture(t, stage, "libx", "1.0-r0", "usr/bin/libx-tool"),
+	}
+	for _, p := range backendPkgs {
+		apks = append(apks, writeApkFixture(t, stage, p, "1.0-r0"))
+	}
+	runApkIndex(t, apkTools, filepath.Join(stage, "APKINDEX.tar.gz"), apks)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "APKINDEX") {
+			http.ServeFile(w, r, filepath.Join(stage, "APKINDEX.tar.gz"))
+			return
+		}
+		base := filepath.Base(r.URL.Path)
+		for _, a := range apks {
+			if filepath.Base(a) == base {
+				http.ServeFile(w, r, a)
+				return
+			}
+		}
+		http.Error(w, "not found", http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	sysCfg := filepath.Join(t.TempDir(), "config.lua")
+	login := os.Getenv("USER")
+	if login == "" {
+		login = filepath.Base(home)
+	}
+	sysLua := fmt.Sprintf(`return { repos = { base = { type = "apk", mirror = %q, branches = { "main" } } }, system = { host_name = "test", locale = { default = "en_US.UTF-8" } }, boot = { bootloader = { type = "grub", efi = true, timeout = 10 } }, storage = { devices = { unused = { device = "/dev/null", type = "gpt", partitions = { { name = "u", size = "1G", type = "8300", filesystem = "ext4" } } } } }, generations = { storage = "store", root = "/kod" }, packages = {}, users = { %s = { name = %q, group = "users", environment = { packages = {} } } } }`, srv.URL+"/v3.24", login, login)
+	if err := os.WriteFile(sysCfg, []byte(sysLua), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := userSystemConfigPath
+	userSystemConfigPath = sysCfg
+	t.Cleanup(func() { userSystemConfigPath = old })
+
+	userPath := filepath.Join(t.TempDir(), "config.lua")
+	writeCfg := func(body string) {
+		if err := os.WriteFile(userPath, []byte("return { "+body+" }\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// declared "app" only: the closure must pull "libx" (fetched, pinned,
+	// hardlinked into the merged usr tree).
+	writeCfg(`packages = { { repo = "base", name = "app" } }`)
+	out, err := runUserApplyProc(t, "-config", userPath)
+	if err != nil {
+		t.Fatalf("user apply failed: %v\noutput:\n%s", err, out)
+	}
+	for _, want := range []string{"app 1.0-r0", "libx 1.0-r0"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("closure fetch missing %q:\n%s", want, out)
+		}
+	}
+	userStore := filepath.Join(home, ".cache", "kodos", "store")
+	genTool := filepath.Join(home, ".kodos", "generation", "current", "usr", "bin", "libx-tool")
+	storeTool := filepath.Join(userStore, "libx", "1.0-r0", "usr", "bin", "libx-tool")
+	genFi, err := os.Stat(genTool)
+	if err != nil {
+		t.Fatalf("dependency not merged into usr tree: %v", err)
+	}
+	storeFi, err := os.Stat(storeTool)
+	if err != nil {
+		t.Fatalf("dependency not in user store: %v", err)
+	}
+	if !os.SameFile(genFi, storeFi) {
+		t.Errorf("gen %s is not a hardlink of the store entry", genTool)
+	}
+	stampRaw, err := os.ReadFile(filepath.Join(home, ".kodos", "generation", "0", "generation.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stamp metadata
+	if err := json.Unmarshal(stampRaw, &stamp); err != nil {
+		t.Fatal(err)
+	}
+	if pin, ok := stamp.Packages["libx"]; !ok || pin.Version != "1.0-r0" {
+		t.Errorf("stamp packages = %+v, want libx pinned", stamp.Packages)
+	}
+
+	// two file entries claiming the same path: refused, no generation
+	// consumed, no staging debris left behind.
+	writeCfg(`packages = { { repo = "base", name = "app" } }, files = {
+    a = { path = ".dup", content = "one\n" },
+    b = { path = ".dup", content = "two\n" },
+  }`)
+	_, err = runUserApplyProc(t, "-config", userPath)
+	if err == nil || !strings.Contains(err.Error(), "claim the same path") {
+		t.Errorf("duplicate path accepted: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".kodos", "generation", "1.staging")); !os.IsNotExist(err) {
+		t.Errorf("failed apply left staging debris")
+	}
+
+	// mode out of octal range: refused before any file is written.
+	writeCfg(`packages = { { repo = "base", name = "app" } }, files = {
+    m = { path = ".moded", content = "x\n", mode = "77777" },
+  }`)
+	_, err = runUserApplyProc(t, "-config", userPath)
+	if err == nil || !strings.Contains(err.Error(), "out of range") {
+		t.Errorf("out-of-range mode accepted: %v", err)
+	}
+}
+
+// TestActivateUserUsrForeignLink pins I3: only the exact managed target
+// (genRoot/current/usr) is ours. A symlink into any OTHER place under
+// genRoot — e.g. a generation's home tree planted by a files.path trick —
+// is foreign wiring: REFUSED, never retargeted.
+func TestActivateUserUsrForeignLink(t *testing.T) {
+	home := t.TempDir()
+	genRoot := filepath.Join(home, ".kodos", "generation")
+	managed := filepath.Join(genRoot, "current", "usr")
+	if err := os.MkdirAll(managed, 0755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, ".local", "usr")
+	if err := os.MkdirAll(filepath.Dir(link), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(managed, link); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runCaptured(t, func() error { return activateUserUsr(home, genRoot) })
+	if err != nil || strings.Contains(out, "REFUSED") {
+		t.Errorf("managed alias link rejected: %v\n%s", err, out)
+	}
+
+	sneaky := filepath.Join(genRoot, "0", "home", ".local", "usr")
+	if err := os.MkdirAll(sneaky, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(sneaky, link); err != nil {
+		t.Fatal(err)
+	}
+	out, err = runCaptured(t, func() error { return activateUserUsr(home, genRoot) })
+	if err != nil {
+		t.Fatalf("activateUserUsr: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "REFUSED .local/usr") {
+		t.Errorf("foreign genRoot link treated as managed:\n%s", out)
+	}
+	if target, _ := os.Readlink(link); target != sneaky {
+		t.Errorf("foreign link retargeted to %q", target)
 	}
 }
 
