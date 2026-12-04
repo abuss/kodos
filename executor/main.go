@@ -862,7 +862,11 @@ func (e *executor) fetchUnpack(name, version string) error {
 	if err := os.MkdirAll(dst, 0o755); err != nil {
 		return err
 	}
-	return unpackApkStream(body, dst, name)
+	if err := unpackApkStream(body, dst, name); err != nil {
+		os.RemoveAll(dst) // same rule as arch: no half-extracted warm entries
+		return err
+	}
+	return nil
 }
 
 // fetchUnpackArch: pinned version+sha256 are the contract — the URL list is
@@ -948,6 +952,9 @@ func (e *executor) fetchUnpackArch(name, version string) error {
 		rf.Close()
 		os.Remove(tmp)
 		if err != nil {
+			// never leave a half-extracted entry warm: the next apply
+			// must re-fetch, not stamp a truncated tree (M4).
+			os.RemoveAll(dst)
 			return err
 		}
 		return nil
@@ -972,9 +979,25 @@ func unpackApkStream(body io.Reader, dst, name string) error {
 // apk's tar.gz and arch's .pkg.tar.zst).
 func unpackTarStream(r io.Reader, dst, name string) error {
 	tr := tar.NewReader(r)
+	// dir modes are content too, but applying them DURING the walk locks
+	// the subtree against later entries for an unprivileged unpacker
+	// (bluez ships /etc/bluetooth 0555: root system fetch never notices,
+	// a user-store fetch dies on the first file inside). Collect them and
+	// apply after the whole stream is written: modes still end up exact,
+	// and chmod needs no write bit on the dir itself.
+	type dirMode struct {
+		path string
+		mode os.FileMode
+	}
+	var dirModes []dirMode
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
+			for _, d := range dirModes {
+				if err := os.Chmod(d.path, d.mode); err != nil {
+					return err
+				}
+			}
 			return nil
 		}
 		if err != nil {
@@ -986,13 +1009,12 @@ func unpackTarStream(r io.Reader, dst, name string) error {
 		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			os.MkdirAll(p, 0o755)
-			// baselayout ships /tmp + /var/tmp 1777, /root 0700,
-			// /var/empty 0555 — dir modes are content too, and must
-			// survive the store as well as the generation.
-			if err := os.Chmod(p, hdr.FileInfo().Mode()); err != nil {
+			if err := os.MkdirAll(p, 0o755); err != nil {
 				return err
 			}
+			// baselayout ships /tmp + /var/tmp 1777, /root 0700,
+			// /var/empty 0555 — recorded below, chmod'ed at the end.
+			dirModes = append(dirModes, dirMode{p, hdr.FileInfo().Mode()})
 		case tar.TypeReg:
 			os.MkdirAll(filepath.Dir(p), 0o755)
 			os.Remove(p) // existing file would keep its OLD mode through O_TRUNC
