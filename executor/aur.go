@@ -176,8 +176,9 @@ func (e *executor) installAurPackages(act map[string]any) error {
 		// Disable debug-split packaging for builders: kodos skips -debug
 		// artifacts anyway, and the debug pipeline (debugedit + gdb-add-index
 		// per bundled .so) burned 30+ minutes on megasync-bin for nothing.
-		if out, err := e.chrootShOut(fmt.Sprintf("su - %s -c \"echo 'BUILDENV=(!debug)' > .makepkg.conf\"", user)); err != nil {
-			return fmt.Errorf("aur %s: builder makepkg.conf: %s", name, out)
+		if err := os.WriteFile(filepath.Join(e.s.chroot, "home", user, ".makepkg.conf"),
+			[]byte(noDebugMakepkgConf), 0o644); err != nil {
+			return fmt.Errorf("aur %s: builder makepkg.conf: %w", name, err)
 		}
 		// --nodeps: makepkg's dep check shells out to `pacman -T`, which is
 		// fatal in a kodos world (no /var/lib/pacman db — kodos IS the
@@ -205,6 +206,23 @@ func (e *executor) installAurPackages(act map[string]any) error {
 	}
 	return nil
 }
+
+// noDebugMakepkgConf is kodos' makepkg config for both AUR paths. It must
+// source the distro defaults: makepkg --config REPLACES /etc/makepkg.conf
+// entirely (blind overrides left $PKGEXT empty and broke every build), and
+// 'debug' must only be dropped from whichever array THIS pacman version
+// keeps it in — it moved from BUILDENV to OPTIONS in pacman 6.1, and
+// newer makepkg rejects a misplaced one as an unknown option. Distro
+// defaults already disable the splits, so nothing is re-added. The loop+if
+// form survives makepkg's set -eu sourcing.
+const noDebugMakepkgConf = `. /etc/makepkg.conf
+_f=()
+for _o in "${BUILDENV[@]}"; do if [ "$_o" != debug ]; then _f+=("$_o"); fi; done
+BUILDENV=("${_f[@]}")
+_f=()
+for _o in "${OPTIONS[@]}"; do if [ "$_o" != debug ]; then _f+=("$_o"); fi; done
+OPTIONS=("${_f[@]}")
+`
 
 // harvestAurArtifacts unpacks the .pkg.tar.zst artifacts makepkg left in
 // buildDir into storeDir and pins each one (shared by the system chroot
@@ -295,9 +313,11 @@ func userBuildAur(buildRoot, userStore, distro string, names []string) (map[stri
 			continue
 		}
 		// --config, not the builder's ~/.makepkg.conf the system path wrote:
-		// here HOME is the user's real home and must not be touched.
+		// here HOME is the user's real home and must not be touched. NOTE:
+		// --config REPLACES /etc/makepkg.conf (empty $PKGEXT without the
+		// source line), hence noDebugMakepkgConf inherits it.
 		mkconf := filepath.Join(buildRoot, "makepkg.conf")
-		if err := os.WriteFile(mkconf, []byte("BUILDENV=(!debug)\n"), 0o644); err != nil {
+		if err := os.WriteFile(mkconf, []byte(noDebugMakepkgConf), 0o644); err != nil {
 			return nil, err
 		}
 		// --nodeps: same rationale as installAurPackages (makepkg's dep check
