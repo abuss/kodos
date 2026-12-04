@@ -982,6 +982,11 @@ func TestUserApplyStampActivateFarm(t *testing.T) {
 	if target, _ := os.Readlink(filepath.Join(k, "generation", "current")); target != "1" {
 		t.Errorf("alias after second apply = %q, want 1", target)
 	}
+	// within-window prune keeps the rollback target (oldGen unprotected but
+	// inside the window): exactly generations 0 and 1 remain
+	if got := userGenerations(filepath.Join(k, "generation")); len(got) != 2 || got[0] != 0 || got[1] != 1 {
+		t.Errorf("generations after second apply = %v, want [0 1]", got)
+	}
 	// links created in apply 1 now resolve to generation 1 through the alias
 	abs, _ := filepath.EvalSymlinks(filepath.Join(home, ".greeting"))
 	if want := filepath.Join(k, "generation", "1", "home", ".greeting"); abs != want {

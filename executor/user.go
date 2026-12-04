@@ -308,11 +308,11 @@ func userApply(args []string) error {
 		return err
 	}
 
-	// ponytail: system generations.keep if someone needs it; user generations keep a flat 5.
-	// oldGen is deliberately NOT protected: it is always the second-newest,
-	// already inside the keep-5 newest, and protecting it on top would
-	// permanently keep 7.
-	if err := userPruneGenerations(genRoot, 5, []int{n}); err != nil {
+	// Flat 5 total generations: prunePlan's keep window counts UNPROTECTED
+	// generations, and the new gen n is protected, so the window is 4.
+	// (oldGen is deliberately not protected: always second-newest, inside
+	// the window anyway.)
+	if err := userPruneGenerations(genRoot, 4, []int{n}); err != nil {
 		return err
 	}
 	return nil
