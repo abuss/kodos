@@ -274,3 +274,12 @@ Also from review:
   fetch cannot target a remote user repo yet (seed-passthrough repos
   unaffected).
 - shebang probing reads 512 bytes, not whole binaries.
+
+Addendum (same round, found on odin): the wants lock must NOT enter
+lockfile.lua with the real system config — config layers MERGE package
+lists, so that flooded every user closure with the entire system world
+(15 declared names locked 697 packages). The lock entry is a minimal
+schema-valid stub that only picks the backend. Consequence accepted:
+the stub's boot section keeps the backend base/kernel set in every
+lock (a user profile's merged tree carries linux/firmware on arch);
+pruning that is a store-size concern (#49).
