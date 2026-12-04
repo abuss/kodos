@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 // TestPlanFarm tests planFarm behavior: create links, refuse foreign, unlink stale managed, keep current managed, ignore stale foreign.
@@ -842,8 +844,10 @@ func TestUserApplyStampActivateFarm(t *testing.T) {
 	if !strings.Contains(out, "fetch 1/1: dummy 1.0-r0") {
 		t.Errorf("no fetch line in output:\n%s", out)
 	}
-	if !strings.Contains(out, "USER NOTE: skipped seeded packages not installable at user level yet: aur:quick") {
-		t.Errorf("seeded aur USER NOTE not surfaced on stderr:\n%s", out)
+	// seeded aur entry now flows (#48) but AUR is arch-only: alpine test
+	// backend must warn and skip it, never pin "quick".
+	if !strings.Contains(out, "WARNING: user aur: AUR is arch-only — skipped quick") {
+		t.Errorf("arch-only AUR warning not surfaced:\n%s", out)
 	}
 
 	k := filepath.Join(home, ".kodos")
@@ -870,6 +874,9 @@ func TestUserApplyStampActivateFarm(t *testing.T) {
 	}
 	if pin, ok := stamp.Packages["dummy"]; !ok || pin.Version != "1.0-r0" {
 		t.Errorf("stamp packages = %+v", stamp.Packages)
+	}
+	if _, ok := stamp.Packages["quick"]; ok {
+		t.Errorf("arch-only AUR package pinned on alpine: %+v", stamp.Packages)
 	}
 	if len(stamp.KernelArgs) != 0 {
 		t.Errorf("stamp kernel args = %v", stamp.KernelArgs)
@@ -1620,5 +1627,298 @@ func TestUserShellPlan(t *testing.T) {
 	}
 	if _, err := userShellPlan(home); err == nil || !strings.Contains(err.Error(), "kodos user apply") {
 		t.Errorf("broken alias: got %v; want error naming kodos user apply", err)
+	}
+}
+
+// ---- #48: user-level AUR, flatpak, prune guard ----
+
+// writeAurZst writes a makepkg-style artifact fixture (.PKGINFO + payload).
+func writeAurZst(t *testing.T, path, pkginfo, bin string) {
+	t.Helper()
+	var buf bytes.Buffer
+	zw, err := zstd.NewWriter(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tw := tar.NewWriter(zw)
+	add := func(name string, mode int64, content string) {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: mode,
+			Size: int64(len(content)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		io.WriteString(tw, content)
+	}
+	add(".PKGINFO", 0o644, pkginfo)
+	add("usr/bin/"+bin, 0o755, "#!/bin/sh\necho hi\n")
+	tw.Close()
+	zw.Close()
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUserBuildAur(t *testing.T) {
+	tmp := t.TempDir()
+	buildRoot := filepath.Join(tmp, "build")
+	userStore := filepath.Join(tmp, "store")
+	name := "fakeaur"
+
+	art := filepath.Join(tmp, name+"-1.0-1-x86_64.pkg.tar.zst")
+	writeAurZst(t, art, "pkgname = fakeaur\npkgver = 1.0-1\narch = x86_64\n", name)
+
+	// Shims stand in for the host tools: git no-ops (the clone dir is
+	// pre-populated), makepkg drops the artifact fixture into its cwd and
+	// counts invocations.
+	shim := t.TempDir()
+	count := filepath.Join(shim, "builds")
+	if err := os.WriteFile(filepath.Join(shim, "git"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mksh := fmt.Sprintf("#!/bin/sh\necho x >> %s\ncp %s .\n", count, art)
+	if err := os.WriteFile(filepath.Join(shim, "makepkg"), []byte(mksh), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", shim+":"+os.Getenv("PATH"))
+	builds := func() int { b, _ := os.ReadFile(count); return strings.Count(string(b), "x") }
+
+	dir := filepath.Join(buildRoot, name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pkgbuild := filepath.Join(dir, "PKGBUILD")
+	if err := os.WriteFile(pkgbuild, []byte("pkgver=1.0\npkgrel=1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// non-arch backend: warn + skip, nothing touched
+	pins, err := userBuildAur(buildRoot, userStore, "alpine", []string{name})
+	if err != nil || len(pins) != 0 || builds() != 0 {
+		t.Fatalf("alpine AUR must skip: pins=%v builds=%d err=%v", pins, builds(), err)
+	}
+
+	// arch: build, harvest into the user store, pin repo=aur with checksum
+	pins, err = userBuildAur(buildRoot, userStore, "arch", []string{name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, ok := pins[name]; !ok || p.Version != "1.0-1" || p.Repo != "aur" || p.Checksum == "" {
+		t.Errorf("aur pins = %+v", pins)
+	}
+	if builds() != 1 {
+		t.Errorf("builds = %d, want 1", builds())
+	}
+	if _, err := os.Stat(filepath.Join(userStore, name, "1.0-1", "usr", "bin", name)); err != nil {
+		t.Errorf("artifact not unpacked into user store: %v", err)
+	}
+
+	// warm: static PKGBUILD at the stored version must not rebuild
+	pins, err = userBuildAur(buildRoot, userStore, "arch", []string{name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, ok := pins[name]; !ok || p.Version != "1.0-1" {
+		t.Errorf("warm pins = %+v", pins)
+	}
+	if builds() != 1 {
+		t.Errorf("warm reuse failed: builds = %d, want 1", builds())
+	}
+
+	// drift: pkgrel bump rebuilds (the shim re-emits the same fixture, so
+	// the harvested version stays 1.0-1; what matters is the rebuild)
+	if err := os.WriteFile(pkgbuild, []byte("pkgver=1.0\npkgrel=2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := userBuildAur(buildRoot, userStore, "arch", []string{name}); err != nil {
+		t.Fatal(err)
+	}
+	if builds() != 2 {
+		t.Errorf("drift rebuild missing: builds = %d, want 2", builds())
+	}
+
+	// build failure: warn + skip, apply continues, no pin for the name
+	failing := "#!/bin/sh\necho '===> ERROR: makedepends missing' >&2\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(shim, "makepkg"), []byte(failing), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pkgbuild, []byte("pkgver=1.0\npkgrel=3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pins, err = userBuildAur(buildRoot, userStore, "arch", []string{name})
+	if err != nil {
+		t.Fatalf("AUR build failure must not abort apply: %v", err)
+	}
+	if _, ok := pins[name]; ok {
+		t.Errorf("failed build pinned anyway: %+v", pins)
+	}
+}
+
+func TestUserApplyFlatpak(t *testing.T) {
+	apkTools, err := filepath.Abs(filepath.Join("..", "vm", "apk-tools-static"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(apkTools); err != nil {
+		t.Skipf("offline apk tool unavailable: %v", err)
+	}
+	t.Setenv("KODOS_APK", apkTools)
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", "")
+
+	stage := t.TempDir()
+	apks := []string{writeApkFixture(t, stage, "dummy", "1.0-r0", "usr/bin/dummy-hello")}
+	runApkIndex(t, apkTools, filepath.Join(stage, "APKINDEX.tar.gz"), apks)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/main/") {
+			http.ServeFile(w, r, filepath.Join(stage, filepath.Base(r.URL.Path)))
+			return
+		}
+		http.Error(w, "not found", http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	// fake flatpak: records every invocation
+	shim := t.TempDir()
+	fpLog := filepath.Join(shim, "calls")
+	if err := os.WriteFile(filepath.Join(shim, "flatpak"),
+		[]byte("#!/bin/sh\necho \"$@\" >> "+fpLog+"\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", shim+":"+os.Getenv("PATH"))
+
+	login := os.Getenv("USER")
+	if login == "" {
+		login = filepath.Base(home)
+	}
+	sysCfg := filepath.Join(t.TempDir(), "config.lua")
+	sysLua := fmt.Sprintf(`return { repos = { base = { type = "apk", mirror = %q, branches = { "main" } }, flatpak = { type = "flatpak", name = "flathub", url = "https://dl.flathub.org/repo/flathub.flatpakrepo" } }, system = { host_name = "test", locale = { default = "C.UTF-8" } }, boot = { bootloader = { type = "grub", efi = true, timeout = 10 } }, storage = { devices = { unused = { device = "/dev/null", type = "gpt", partitions = { { name = "u", size = "1G", type = "8300", filesystem = "ext4" } } } } }, generations = { storage = "store", root = "/kod" }, packages = {}, users = { %s = { name = %q, group = "users", environment = { packages = { { repo = "flatpak", name = "org.test.App" } } } } } }`, srv.URL+"/v3.24", login, login)
+	if err := os.WriteFile(sysCfg, []byte(sysLua), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := userSystemConfigPath
+	userSystemConfigPath = sysCfg
+	t.Cleanup(func() { userSystemConfigPath = old })
+
+	userPath := filepath.Join(t.TempDir(), "config.lua")
+	if err := os.WriteFile(userPath, []byte(`return { packages = { { repo = "base", name = "dummy" }, { repo = "flatpak", name = "org.user.App" } } }`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := runUserApplyProc(t, "-config", userPath)
+	if err != nil {
+		t.Fatalf("user apply failed: %v\noutput:\n%s", err, out)
+	}
+	if !strings.Contains(out, "flatpak install --user flathub: org.test.App org.user.App") {
+		t.Errorf("no flatpak install line:\n%s", out)
+	}
+	logged, err := os.ReadFile(fpLog)
+	if err != nil {
+		t.Fatalf("flatpak never invoked: %v", err)
+	}
+	callLog := string(logged)
+	if !strings.Contains(callLog, "remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo") {
+		t.Errorf("remote not added at user scope:\n%s", callLog)
+	}
+	if !strings.Contains(callLog, "install -y --noninteractive --user flathub org.test.App org.user.App") {
+		t.Errorf("apps not installed at user scope:\n%s", callLog)
+	}
+
+	// apps are STATE: no pin, no store entry
+	stampRaw, err := os.ReadFile(filepath.Join(home, ".kodos", "generation", "0", "generation.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stamp metadata
+	if err := json.Unmarshal(stampRaw, &stamp); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"org.test.App", "org.user.App"} {
+		if _, ok := stamp.Packages[id]; ok {
+			t.Errorf("flatpak app pinned: %+v", stamp.Packages)
+		}
+	}
+	if _, ok := stamp.Packages["dummy"]; !ok {
+		t.Errorf("base package lost: %+v", stamp.Packages)
+	}
+
+	// system config WITHOUT repos.flatpak (and no flatpak seed): the USER's
+	// apps must fail loud at apply, generate's own rule only sees system
+	// declarations.
+	noRemote := filepath.Join(t.TempDir(), "config.lua")
+	noRemoteLua := strings.Replace(sysLua, `, flatpak = { type = "flatpak", name = "flathub", url = "https://dl.flathub.org/repo/flathub.flatpakrepo" }`, "", 1)
+	noRemoteLua = strings.Replace(noRemoteLua, `environment = { packages = { { repo = "flatpak", name = "org.test.App" } } }`, `environment = { dotfiles = "none" }`, 1)
+	if err := os.WriteFile(noRemote, []byte(noRemoteLua), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	userSystemConfigPath = noRemote
+	out, err = runUserApplyProc(t, "-config", userPath)
+	if err == nil || !strings.Contains(err.Error(), "no repos.flatpak remote") {
+		t.Errorf("missing system remote must fail loud: err=%v out=%s", err, out)
+	}
+}
+
+func TestPruneGenerationsPreservesUserGenRefs(t *testing.T) {
+	writeGen := func(dir, pkgs string) {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		body := `{"schema_version":1,"packages":` + pkgs + `}` + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "generation.json"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	chroot := t.TempDir()
+	s := &system{chroot: chroot}
+	gen := filepath.Join(chroot, "kod", "generation")
+	writeGen(filepath.Join(gen, "0"), `{"onlyold":{"version":"1"},"shared":{"version":"1"}}`)
+	writeGen(filepath.Join(gen, "1"), `{"shared":{"version":"1"}}`)
+	writeGen(filepath.Join(gen, "2"), `{"shared":{"version":"1"}}`)
+	writeGen(filepath.Join(gen, "3"), `{"shared":{"version":"1"}}`)
+	store := filepath.Join(chroot, "kod", "store")
+	for _, e := range []struct{ pkg, ver string }{{"onlyold", "1"}, {"shared", "1"}} {
+		if err := os.MkdirAll(filepath.Join(store, e.pkg, e.ver), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// a user profile pins ONLYOLD: no surviving SYSTEM generation does.
+	writeGen(filepath.Join(chroot, "home", "alice", ".kodos", "generation", "7"),
+		`{"onlyold":{"version":"1"}}`)
+
+	// keep=1 unprotected + protect{3}: survivors {3,2}, pruned {0,1}
+	if err := s.pruneGenerations(1, []int{3}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(gen, "0")); !os.IsNotExist(err) {
+		t.Errorf("gen0 not pruned")
+	}
+	if _, err := os.Stat(filepath.Join(store, "shared", "1")); err != nil {
+		t.Errorf("shared entry GC'd despite survivor pin: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(store, "onlyold", "1")); err != nil {
+		t.Errorf("onlyold GC'd out from under a user pin: %v", err)
+	}
+
+	// unparseable user stamp: fail closed, the whole store GC is skipped
+	chroot2 := t.TempDir()
+	s2 := &system{chroot: chroot2}
+	gen2 := filepath.Join(chroot2, "kod", "generation")
+	writeGen(filepath.Join(gen2, "0"), `{"gone":{"version":"1"}}`)
+	writeGen(filepath.Join(gen2, "1"), `{"keep":{"version":"1"}}`)
+	writeGen(filepath.Join(gen2, "2"), `{"keep":{"version":"1"}}`)
+	store2 := filepath.Join(chroot2, "kod", "store")
+	if err := os.MkdirAll(filepath.Join(store2, "gone", "1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeGen(filepath.Join(chroot2, "home", "bob", ".kodos", "generation", "0"), "{broken")
+	if err := s2.pruneGenerations(1, []int{2}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(gen2, "0")); !os.IsNotExist(err) {
+		t.Errorf("gen0 dir must still be pruned")
+	}
+	if _, err := os.Stat(filepath.Join(store2, "gone", "1")); err != nil {
+		t.Errorf("store GC must be skipped when a user stamp is unreadable: %v", err)
 	}
 }

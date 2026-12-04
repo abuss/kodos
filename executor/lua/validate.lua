@@ -258,12 +258,6 @@ function M.validateUser(env)
     local errs = {}
     check(env, schema, "$", errs)
 
-    for i, pkg in ipairs(env.packages or {}) do
-        if type(pkg) == "table" and (pkg.repo == "aur" or pkg.repo == "flatpak") then
-            errs[#errs + 1] = "$.packages[" .. i
-                .. "]: aur/flatpak packages are system-level for now"
-        end
-    end
     for name, f in pairs(env.files or {}) do
         if type(f) == "table" and type(f.path) == "string" then
             local path = f.path
