@@ -779,15 +779,15 @@ func TestUserPruneGenerations(t *testing.T) {
 // it printed plus its error.
 func runCaptured(t *testing.T, fn func() error) (string, error) {
 	t.Helper()
-	oldOut := os.Stdout
+	oldOut, oldErr := os.Stdout, os.Stderr
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	os.Stdout = w
+	os.Stdout, os.Stderr = w, w // both on one pipe: notes are stderr now
 	err = fn()
 	w.Close()
-	os.Stdout = oldOut
+	os.Stdout, os.Stderr = oldOut, oldErr
 	out, _ := io.ReadAll(r)
 	return string(out), err
 }
@@ -833,7 +833,13 @@ func TestUserApplyStampActivateFarm(t *testing.T) {
 	defer srv.Close()
 
 	sysCfg := filepath.Join(t.TempDir(), "config.lua")
-	sysLua := fmt.Sprintf(`return { repos = { base = { type = "apk", mirror = %q, branches = { "main" } } }, system = { host_name = "test", locale = { default = "en_US.UTF-8" } }, boot = { bootloader = { type = "grub", efi = true, timeout = 10 } }, storage = { devices = { unused = { device = "/dev/null", type = "gpt", partitions = { { name = "u", size = "1G", type = "8300", filesystem = "ext4" } } } } }, generations = { storage = "store", root = "/kod" }, packages = {} }`, srv.URL+"/v3.24")
+	// seeded user environment with an aur package: exercises the additive
+	// merge seed path and the USER NOTE surfacing (stderr).
+	login := os.Getenv("USER")
+	if login == "" {
+		login = filepath.Base(home)
+	}
+	sysLua := fmt.Sprintf(`return { repos = { base = { type = "apk", mirror = %q, branches = { "main" } } }, system = { host_name = "test", locale = { default = "en_US.UTF-8" } }, boot = { bootloader = { type = "grub", efi = true, timeout = 10 } }, storage = { devices = { unused = { device = "/dev/null", type = "gpt", partitions = { { name = "u", size = "1G", type = "8300", filesystem = "ext4" } } } } }, generations = { storage = "store", root = "/kod" }, packages = {}, users = { %s = { name = %q, group = "users", environment = { packages = { { repo = "aur", name = "quick" } } } } } }`, srv.URL+"/v3.24", login, login)
 	if err := os.WriteFile(sysCfg, []byte(sysLua), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -859,6 +865,9 @@ func TestUserApplyStampActivateFarm(t *testing.T) {
 	t.Logf("apply output:\n%s", out)
 	if !strings.Contains(out, "fetch 1/1: dummy 1.0-r0") {
 		t.Errorf("no fetch line in output:\n%s", out)
+	}
+	if !strings.Contains(out, "USER NOTE: skipped seeded packages not installable at user level yet: aur:quick") {
+		t.Errorf("seeded aur USER NOTE not surfaced on stderr:\n%s", out)
 	}
 
 	k := filepath.Join(home, ".kodos")

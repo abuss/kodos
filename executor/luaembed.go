@@ -237,14 +237,14 @@ func runLuaScript(name string, args []string, searchDir string) (string, error) 
 		return "", fmt.Errorf("compile %s: %w", name, err)
 	}
 	L.Push(fn)
-	if err := L.PCall(0, lua.MultRet, nil); err != nil {
-		msg := err.Error()
-		// os.exit shim: "exit:0" is a clean exit, non-zero is an error.
-		if strings.HasPrefix(msg, "exit:0") {
-			return buf.String(), nil
-		}
+	err = L.PCall(0, lua.MultRet, nil)
+	if err != nil && !strings.HasPrefix(err.Error(), "exit:0") {
 		return buf.String(), err
 	}
+	// Success path: surface the script's io.stderr:write notes (userconf's
+	// USER NOTE lines) to the real stderr. The error path embeds errBuf in
+	// the raised message instead, so nothing is lost either way.
+	os.Stderr.WriteString(errBuf.String())
 	return buf.String(), nil
 }
 

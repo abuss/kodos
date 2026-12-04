@@ -309,13 +309,10 @@ func userApply(args []string) error {
 	}
 
 	// ponytail: system generations.keep if someone needs it; user generations keep a flat 5.
-	protect := []int{n}
-	if oldGen != "" {
-		if g, err := strconv.Atoi(oldGen); err == nil {
-			protect = append(protect, g)
-		}
-	}
-	if err := userPruneGenerations(genRoot, 5, protect); err != nil {
+	// oldGen is deliberately NOT protected: it is always the second-newest,
+	// already inside the keep-5 newest, and protecting it on top would
+	// permanently keep 7.
+	if err := userPruneGenerations(genRoot, 5, []int{n}); err != nil {
 		return err
 	}
 	return nil
