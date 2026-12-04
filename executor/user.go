@@ -722,16 +722,19 @@ func activateUserUsr(home, genRoot string) error {
 	return os.Symlink(filepath.Join(genRoot, "current", "usr"), path)
 }
 
-// environmentLine renders ~/.kodos/environment: static PATH and
-// LD_LIBRARY_PATH lines aimed at the generation's merged usr trees
+// environmentLine renders ~/.kodos/environment: static PATH, LD_LIBRARY_PATH
+// and GI_TYPELIB_PATH lines aimed at the generation's merged usr trees
 // (~/.local/usr/**, retargeted by the alias flip), so the file never changes
-// across apply/rollback. The ${VAR:+...} guards matter: an empty path
-// element means the current directory to POSIX shells and to the dynamic
-// linker alike. A missing PATH dir is harmless, so REFUSED .local/usr needs
-// no special case.
+// across apply/rollback. GI_TYPELIB_PATH is not vanity: girepository does not
+// search prefix-relative for a libgirepository living outside /usr (odin:
+// gi.require_version("GtkSource","4") fails without it). The ${VAR:+...}
+// guards matter: an empty path element means the current directory to POSIX
+// shells and to the dynamic linker alike. A missing PATH dir is harmless, so
+// REFUSED .local/usr needs no special case.
 func environmentLine() string {
 	return "export PATH=\"$HOME/.local/usr/bin:$HOME/.local/usr/local/bin${PATH:+:$PATH}\"\n" +
-		"export LD_LIBRARY_PATH=\"$HOME/.local/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\n"
+		"export LD_LIBRARY_PATH=\"$HOME/.local/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\n" +
+		"export GI_TYPELIB_PATH=\"$HOME/.local/usr/lib/girepository-1.0${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}\"\n"
 }
 
 // userGenerations lists the canonical numeric generation dirs under genRoot,

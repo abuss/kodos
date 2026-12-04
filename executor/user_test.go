@@ -1024,7 +1024,8 @@ func TestUserApplyStampActivateFarm(t *testing.T) {
 
 func TestEnvironmentLine(t *testing.T) {
 	want := "export PATH=\"$HOME/.local/usr/bin:$HOME/.local/usr/local/bin${PATH:+:$PATH}\"\n" +
-		"export LD_LIBRARY_PATH=\"$HOME/.local/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\n"
+		"export LD_LIBRARY_PATH=\"$HOME/.local/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\n" +
+		"export GI_TYPELIB_PATH=\"$HOME/.local/usr/lib/girepository-1.0${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}\"\n"
 	if got := environmentLine(); got != want {
 		t.Errorf("environmentLine = %q, want %q", got, want)
 	}

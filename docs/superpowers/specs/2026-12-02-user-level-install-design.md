@@ -235,3 +235,19 @@ Still unfixable at user level, by design: apps with absolute data lookups
 (glib schemas under `/usr/share/glib-2.0/schemas`, node's global
 `/usr/lib/node_modules`) — those need a system install. The merged tree
 is what makes everything reachable via the profile's own prefix work.
+
+Odin follow-up (same day): the merged tree fixed meld's real class of
+breakage — `import meld.conf` works and `sys.prefix` is the farm — but
+full launch exposed two more things. First, Arch resolves NOTHING for a
+package: a meld profile must declare gtk3, glib2,
+gobject-introspection-runtime, python-gobject, pango, cairo,
+gdk-pixbuf2, fontconfig, gtksourceview4, python-cairo (gir 1.86 split
+the python `gi` bindings into `python-gobject`) exactly like the system
+profile does. Second, girepository does NOT search prefix-relative when
+libgirepository lives outside /usr, so `~/.kodos/environment` gained a
+third static line, `GI_TYPELIB_PATH=$HOME/.local/usr/lib/girepository-1.0`.
+With those, meld passes every version check and finally dies on
+`Gio.resource_load("/usr/share/meld/org.gnome.Meld.gresource")` — an
+absolute path baked into the package's build-time generated `meld.conf`.
+That joins the known ceiling list: such paths only work through the
+system activation's bind mounts.
