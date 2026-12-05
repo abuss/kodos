@@ -60,7 +60,11 @@ type actionsFile struct {
 // root mount. #19 activation precedes #20-23 because those run inside the
 // activated chroot.
 var opRank = map[string]int{
-	"partition_disk": 1, "format": 2, "create_swap": 3, "mount": 4,
+	// create_swap shares format's rank: mkswap only needs partition_disk,
+	// and the emitter interleaves format/create_swap per partition in config
+	// order — with create_swap at 3, a swap-before-root layout regressed the
+	// rank check (odin btrfs reinstall). Same rank = any interleaving holds.
+	"partition_disk": 1, "format": 2, "create_swap": 2, "mount": 4,
 	"copy_tree": 5, "configure_repos": 6, "write_file": 7,
 	"install_packages":         8,
 	"install_aur_packages":     8, // same rank: emitted right after install_packages

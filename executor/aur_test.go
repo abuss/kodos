@@ -46,6 +46,20 @@ func TestAurPkgInfo(t *testing.T) {
 	}
 }
 
+// Bootstrap install: a scratch root without /bin/sh must defer (warn + nil),
+// not fail the stream — user AUR builds on the first user apply.
+func TestAurBootstrapDefer(t *testing.T) {
+	e := &executor{meta: &metadata{Distro: "arch"}, s: &system{chroot: t.TempDir()}}
+	act := map[string]any{
+		"names":  []any{"quickemu"},
+		"users":  map[string]any{"quickemu": "abuss"},
+		"helper": "yay",
+	}
+	if err := e.installAurPackages(act); err != nil {
+		t.Fatalf("bootstrap defer must warn-and-continue, got: %v", err)
+	}
+}
+
 func TestAurNeedsBuild(t *testing.T) {
 	static := "pkgver=1.105.0\npkgrel=1\n"
 	if aurNeedsBuild(static, "1.105.0-1") {
