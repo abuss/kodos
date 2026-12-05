@@ -1,15 +1,14 @@
 package main
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 )
 
-// Bootstrap install: the scratch root has no /etc/resolv.conf until the
-// target is a live system, so chroot-side flatpak DNS is dead and both ops
-// must defer (warn + nil) instead of failing the stream — the post-boot
-// `kodos apply` converges remotes and apps.
+// Bootstrap install (chroot != "/"): flatpak ops run in a scratch root whose
+// network story is unreliable (chroot-side DNS died even with the seeded
+// resolv.conf, field round 2026-12-05). Remotes/apps are converging STATE,
+// so any op failure must warn-and-defer (nil), never kill the stream before
+// install_bootloader — the post-boot `kodos apply` converges them.
 func TestFlatpakBootstrapDefer(t *testing.T) {
 	e := &executor{meta: &metadata{Distro: "arch"}, s: &system{chroot: t.TempDir()}}
 	if err := e.configureFlatpakRemote(map[string]any{
@@ -25,22 +24,15 @@ func TestFlatpakBootstrapDefer(t *testing.T) {
 	}
 }
 
-// With a resolv.conf (live system / in-place apply) the guard must NOT
-// swallow the op: the chroot attempt runs and fails (no flatpak in a temp
-// root), which is what we assert — deferral stays bootstrap-only.
-func TestFlatpakNoDeferWithResolv(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, "etc"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "etc", "resolv.conf"), []byte("nameserver 127.0.0.1\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	e := &executor{meta: &metadata{Distro: "arch"}, s: &system{chroot: root}}
+// Live system (chroot "/"): there is no later apply to converge against, so
+// flatpak failures stay fatal. The op runs for real here and fails (no
+// flatpak on this test host / no chroot permission), which is what we assert.
+func TestFlatpakLiveRootFailureIsFatal(t *testing.T) {
+	e := &executor{meta: &metadata{Distro: "arch"}, s: &system{chroot: "/"}}
 	if err := e.configureFlatpakRemote(map[string]any{
 		"name": "flathub",
 		"url":  "https://dl.flathub.org/repo/flathub.flatpakrepo",
 	}); err == nil {
-		t.Fatal("resolv.conf present must not defer: chroot op must run and fail")
+		t.Fatal("live-root flatpak failure must stay fatal")
 	}
 }
