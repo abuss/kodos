@@ -1929,3 +1929,75 @@ func TestPruneGenerationsPreservesUserGenRefs(t *testing.T) {
 		t.Errorf("store GC must be skipped when a user stamp is unreadable: %v", err)
 	}
 }
+
+// ---- #49: user-store GC ----
+
+func TestUserStoreGC(t *testing.T) {
+	home := t.TempDir()
+	genRoot := filepath.Join(home, ".kodos", "generation")
+	store := filepath.Join(home, ".cache", "kodos", "store")
+
+	writeGen := func(g int, pkgs string) {
+		dir := filepath.Join(genRoot, strconv.Itoa(g))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		body := `{"schema_version":1,"packages":` + pkgs + "}\n"
+		if err := os.WriteFile(filepath.Join(dir, "generation.json"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mkEntry := func(root, pkg, ver string) {
+		d := filepath.Join(root, pkg, ver, "usr", "bin")
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, pkg), []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeGen(1, `{"keepme":{"version":"1"},"olddep":{"version":"2"}}`)
+	writeGen(2, `{"keepme":{"version":"1"}}`)
+	mkEntry(store, "keepme", "1") // referenced → kept
+	mkEntry(store, "keepme", "0") // older version, unreferenced → collected
+	mkEntry(store, "olddep", "2") // referenced by gen 1 → kept
+	mkEntry(store, "orphan", "9") // ephemeral shell leftover → collected
+	mkEntry(store, "orphanpkg", "3") // sole version → pkg dir dropped too
+
+	if err := gcUserStore(genRoot, store); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(store, "keepme", "1")); err != nil {
+		t.Errorf("referenced entry gone: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(store, "olddep", "2")); err != nil {
+		t.Errorf("referenced entry gone: %v", err)
+	}
+	for _, gone := range []string{"keepme/0", "orphan/9", "orphanpkg"} {
+		if _, err := os.Stat(filepath.Join(store, filepath.FromSlash(gone))); !os.IsNotExist(err) {
+			t.Errorf("%s not collected: %v", gone, err)
+		}
+	}
+
+	// unreadable surviving stamp: whole GC skipped, fail-closed
+	writeGen(3, "{broken")
+	mkEntry(store, "fresh", "1")
+	if err := gcUserStore(genRoot, store); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(store, "fresh", "1")); err != nil {
+		t.Errorf("GC must skip entirely on a corrupt stamp: %v", err)
+	}
+
+	// zero generations: nothing to base a decision on → skip, store intact
+	genRoot2 := filepath.Join(t.TempDir(), "gen")
+	store2 := filepath.Join(t.TempDir(), "store")
+	mkEntry(store2, "x", "1")
+	if err := gcUserStore(genRoot2, store2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(store2, "x", "1")); err != nil {
+		t.Errorf("GC with no generations must not wipe the store: %v", err)
+	}
+}
