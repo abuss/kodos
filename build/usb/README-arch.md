@@ -192,10 +192,11 @@ alone is not enough — see Troubleshooting.
 - No network — `ip link` then `udhcpc -i <iface>`; the install needs the
   Arch mirror.
 - `apk add` on the live host — equips Alpine with `parted`, `mkfs.ext4`,
-  `lsblk`, the btrfs kernel driver (`linux-virt`) and `openssh`; it never
-  touches the Arch target. The installer starts sshd automatically
-  (root/`abuss`, `PermitRootLogin yes`); `SKIP_SSHD=1` opts out. For an
-  already-running stick: `sh /root/kodos/arch-live-ssh.sh`.
+  `lsblk`, and (when the boot kernel lacks it) the `linux-lts`/`linux-virt`
+  module package matching `uname -r` for btrfs; plus `openssh`. The
+  installer starts sshd automatically (root/`abuss`, `PermitRootLogin
+  yes`); `SKIP_SSHD=1` opts out. For an already-running stick:
+  `sh /root/kodos/arch-live-ssh.sh`.
 - Boot stops at GRUB — Secure Boot is still on, or GRUB was installed to a
   non-removable path; re-check the firmware setting.
 - Silent boot under `qemu -nographic` — the shipped config uses

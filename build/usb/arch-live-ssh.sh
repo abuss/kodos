@@ -8,10 +8,14 @@ set -eu
 
 PAYLOAD=$(cd "$(dirname "$0")" && pwd)
 
+# release-aware so this also works on older live media (3.22 field sticks)
+. /etc/os-release
+ALPVER=v${VERSION_ID%.*}
+
 apk add --allow-untrusted \
     --repository "$PAYLOAD/repo" \
-    --repository https://dl-cdn.alpinelinux.org/alpine/v3.24/main \
-    --repository https://dl-cdn.alpinelinux.org/alpine/v3.24/community \
+    --repository "https://dl-cdn.alpinelinux.org/alpine/$ALPVER/main" \
+    --repository "https://dl-cdn.alpinelinux.org/alpine/$ALPVER/community" \
     openssh openssh-server-common-openrc
 
 # ssh-keygen -A needs /etc/ssh; diskless live has none until openssh lands.

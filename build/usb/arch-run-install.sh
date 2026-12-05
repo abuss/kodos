@@ -51,12 +51,27 @@ command -v parted    >/dev/null || MISSING="$MISSING parted"
 command -v mkfs.ext4 >/dev/null || MISSING="$MISSING e2fsprogs"
 command -v mkfs.btrfs >/dev/null || MISSING="$MISSING btrfs-progs"
 command -v lsblk     >/dev/null || MISSING="$MISSING util-linux"
-# userspace btrfs tools are useless without the kernel driver, and the ISO
-# strips /lib/modules: pull the package matching the boot kernel (field
-# round 2026-12-05: forensics chroot died on "unknown parameter 'subvol'"
-# from a stale hand-placed btrfs.ko).
+# userspace btrfs tools are useless without the kernel driver. The standard
+# ISO carries the full module tree as /boot/modloop-<variant>; if boot still
+# has no btrfs.ko, apk the package matching the RUNNING kernel (variant and
+# version both derive from uname — network repos drift per Alpine point
+# release; field round 2026-12-05).
 if ! modprobe btrfs >/dev/null 2>&1; then
-    MISSING="$MISSING linux-virt"
+    . /etc/os-release
+    KVER=v${VERSION_ID%.*}
+    KVAR=$(uname -r | sed -nE 's/.*-(lts|virt)$/\1/p')
+    [ -n "$KVAR" ] || KVAR=lts
+    KREL=$(uname -r | sed -E 's/^([0-9.]+)-([0-9]+)-(lts|virt)$/\1-r\2/')
+    echo "installing live kernel modules: linux-$KVAR=$KREL"
+    apk add --allow-untrusted \
+        --repository "$PAYLOAD/repo" \
+        --repository "https://dl-cdn.alpinelinux.org/alpine/$KVER/main" \
+        "linux-$KVAR=$KREL" 2>/dev/null ||
+        apk add --allow-untrusted \
+            --repository "https://dl-cdn.alpinelinux.org/alpine/$KVER/main" \
+            "linux-$KVAR" || true
+    modprobe btrfs >/dev/null 2>&1 ||
+        echo "WARN: no kernel btrfs driver for $(uname -r) — btrfs mounts will fail" >&2
 fi
 DRY=""
 for a in "$@"; do [ "$a" = "--dry-run" ] && DRY=1; done
