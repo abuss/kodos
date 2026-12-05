@@ -56,6 +56,27 @@ func TestAURStubOp(t *testing.T) {
 	}
 }
 
+// A swap-first layout (format, create_swap, format) must load: create_swap
+// shares format's rank, so the emitter's per-partition interleaving stays
+// monotonic for any partition order (odin btrfs reinstall hit the regression).
+func TestCreateSwapInterleaved(t *testing.T) {
+	af := actionsFile{SchemaVersion: 1, Distro: "arch", Actions: []map[string]any{
+		{"op": "partition_disk", "device": "/dev/sda"},
+		{"op": "format", "partition": "/dev/sda1"},
+		{"op": "create_swap", "partition": "/dev/sda2"},
+		{"op": "format", "partition": "/dev/sda3"},
+		{"op": "mount", "partition": "/dev/sda3"},
+	}}
+	path := t.TempDir() + "/actions.json"
+	b, _ := json.Marshal(af)
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadActions(path); err != nil {
+		t.Fatalf("swap-first interleaved stream must load: %v", err)
+	}
+}
+
 func TestPkgPinRepo(t *testing.T) {
 	var p pkgPin
 	if err := json.Unmarshal([]byte(`{"version":"6.1-1","checksum":"ab","repo":"core","arch":"any"}`), &p); err != nil {
