@@ -2,3 +2,8 @@ secrets.json
 vm-disk.qcow2
 actions.json
 generation-0.json
+# arch runtime artifacts (run-arch.sh regenerates all of these):
+arch-disk.qcow2
+arch-actions.json
+arch-generation-0.json
+arch-vars.4m.fd
