@@ -126,6 +126,16 @@ func (e *executor) installAurPackages(act map[string]any) error {
 		fmt.Printf("WARNING: install_aur_packages: AUR is arch-only — skipped %d\n", len(names))
 		return nil
 	}
+	// Bootstrap install: the scratch root has no /bin/sh until a generation
+	// is activated (create_generation/activate_generation run later in the
+	// stream), so the chroot-side builder provisioning cannot run. Defer
+	// rather than fail: the designed home for user AUR is the first
+	// `kodos user apply` on the live system. In-place apply has a live root
+	// (sh present) and builds as before.
+	if _, err := os.Stat(filepath.Join(e.s.chroot, "bin", "sh")); err != nil {
+		fmt.Printf("WARNING: install_aur_packages: target root has no /bin/sh yet (bootstrap) — %d AUR package(s) deferred to first user apply\n", len(names))
+		return nil
+	}
 	builders := map[string]string{}
 	if m, ok := act["users"].(map[string]any); ok {
 		for k, v := range m {
