@@ -355,6 +355,13 @@ assert(not ar:find("/etc/inittab", 1, true),
        "systemd backend must never render the OpenRC inittab")
 assert(pos(ar, '"linux-firmware"') and pos(ar, '"base"'))
 
+-- ====== arch auto machine-id (odin 2026-12-05): generation /etc is read-only,
+-- so PID1 cannot seed /etc/machine-id; the Arch backend must ship one. It is a
+-- {MACHINE_ID} token (per-host identity, not declarable), resolved by the
+-- executor. Only emitted when the config declares none (config wins). ======
+assert(pos(ar, '"path": "/etc/machine-id"'), "arch backend emits /etc/machine-id")
+assert(pos(ar, '"content": "{MACHINE_ID}\\n"'), "machine-id content is the token")
+
 -- ====== btrfs subvolumes (#35): one partition, @ + @home mounts ======
 local f_bt = assert(io.open("_scratch_btrfs.lua", "w"))
 f_bt:write([[
@@ -391,6 +398,10 @@ assert(pos(am, '"device": "/dev/sda"'), "bare-metal default disk")
 assert(pos(am, '"type": "grub"') and pos(am, '"efi": true'), "GRUB EFI")
 assert(pos(am, '"path": "/etc/kodos/config.lua"'), "self-management config landed")
 assert(pos(am, '"path": "/etc/machine-id"'), "fixed machine-id for read-only /etc")
+-- the media config declares its own machine-id, so the backend must NOT also
+-- emit the {MACHINE_ID} auto token: the config's id wins (no double write).
+assert(not am:find("{MACHINE_ID}", 1, true),
+       "config-declared machine-id must suppress the auto token")
 assert(not am:find('"type": "apk"', 1, true), "no apk repo in Arch media")
 assert(not am:find("APKINDEX", 1, true), "no apk index ops in Arch media")
 assert(not am:find('"url": "file:///', 1, true), "no local apk repo in Arch media")

@@ -10,6 +10,11 @@ M.name = "arch"
 M.repo_types = { arch = true }
 M.repo_branches = { "core", "extra" } -- default sync repos when repos.base.branches is absent
 M.init = "systemd" -- enable mechanism: systemctl enable <unit>
+-- Generation /etc is read-only at runtime, so PID1 cannot seed /etc/machine-id
+-- on first boot; without it dbus-broker's broker child ENOENTs and the desktop
+-- chain dies (odin 2026-12-05). Emit a {MACHINE_ID} write_file when the config
+-- declares none; the executor resolves it to a stable per-host id.
+M.auto_machine_id = true
 
 M.base_packages = { "base", "tzdata", "ca-certificates",
     "mkinitcpio" } -- base meta includes systemd; base no longer ships mkinitcpio (2026-11)

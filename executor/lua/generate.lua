@@ -235,6 +235,21 @@ if conf.files then
     end
 end
 
+-- backend auto-files: machine-id. Only when the config declared no
+-- /etc/machine-id, so a config-provided (fixed or per-host) id always wins.
+if backend.auto_machine_id then
+    local declared = false
+    if conf.files then
+        for _, f in pairs(conf.files) do
+            if f.path == "/etc/machine-id" then declared = true end
+        end
+    end
+    if not declared then
+        act("write_file", { path = "/etc/machine-id", mode = "0444",
+                            content = "{MACHINE_ID}\n" })
+    end
+end
+
 -- ====== 8. packages: one deduped install set, sorted for determinism ======
 -- (versions come from the lockfile / generation-N.json, see lockfile.lua;
 -- the executor installs EXACTLY those versions of these names)

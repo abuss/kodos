@@ -36,6 +36,16 @@ func readOr(p string) string {
 	return string(b)
 }
 
+// mustResolveMachineId exercises resolveMachineId with a fixed "NEW" generator,
+// returning "NEW" when regeneration is triggered (or "" on a generator error).
+func mustResolveMachineId(existing string) string {
+	id, err := resolveMachineId(existing, func() (string, error) { return "NEW", nil })
+	if err != nil {
+		return ""
+	}
+	return id
+}
+
 func selftest() {
 	chroot, err := os.MkdirTemp("", "kodos-selftest-")
 	check(err == nil, "tempdir: %v", err)
@@ -550,6 +560,40 @@ func selftestPure() {
 		})
 		return err
 	}()), "{UUID:/dev/ghost}"), "error names the failing token")
+
+	// (mustResolveMachineId: resolveMachineId with a "NEW" generator; "" if error)
+
+	// {MACHINE_ID} expansion (arch read-only /etc: dbus-broker needs a
+	// machine-id; the executor resolves the token, Lua cannot know it)
+	got, err = expandMachineIdTokens("{MACHINE_ID}\n", func() (string, error) {
+		return "d0167567aad9480ebdbee5e12931a11c", nil
+	})
+	check(err == nil && got == "d0167567aad9480ebdbee5e12931a11c\n",
+		"machine-id token substitution, got %q err %v", got, err)
+	// no token: untouched (no resolve call must happen — proven by an erroring resolver)
+	got, err = expandMachineIdTokens("plain\n", func() (string, error) { return "", fmt.Errorf("must not run") })
+	check(err == nil && got == "plain\n", "no token: content unchanged and resolver not called, got %q", got)
+	if _, err := expandMachineIdTokens("{MACHINE_ID}\n", func() (string, error) {
+		return "", fmt.Errorf("no entropy")
+	}); err == nil {
+		check(false, "machine-id resolve failure must be a hard error")
+	}
+	// an invalid resolution (not 32 lowercase hex) is rejected, not written half-baked
+	if _, err := expandMachineIdTokens("{MACHINE_ID}\n", func() (string, error) {
+		return "XYZ", nil
+	}); err == nil {
+		check(false, "invalid machine-id must be a hard error")
+	}
+	// resolveMachineId: keep an existing valid id byte-for-byte (stable across
+	// applies), only regenerate an absent/corrupt one
+	check(mustResolveMachineId("0a1b2c3d4e5f60718293a4b5c6d7e8f9\n") == "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+		"existing valid machine-id is kept")
+	check(mustResolveMachineId("  0a1b2c3d4e5f60718293a4b5c6d7e8f9  ") == "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+		"surrounding whitespace tolerated, id kept")
+	check(mustResolveMachineId("") == "NEW", "absent machine-id regenerates")
+	check(mustResolveMachineId("garbage") == "NEW", "corrupt machine-id regenerates")
+	check(mustResolveMachineId("0A1B2C3D4E5F60718293A4B5C6D7E8F9") == "NEW",
+		"uppercase/invalid machine-id regenerates")
 
 	// apk unpack keeps setuid bits (guest sudo/su/passwd break silently
 	// if Perm() truncates them) and hardlinks/symlinks survive
