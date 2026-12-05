@@ -51,6 +51,13 @@ command -v parted    >/dev/null || MISSING="$MISSING parted"
 command -v mkfs.ext4 >/dev/null || MISSING="$MISSING e2fsprogs"
 command -v mkfs.btrfs >/dev/null || MISSING="$MISSING btrfs-progs"
 command -v lsblk     >/dev/null || MISSING="$MISSING util-linux"
+# userspace btrfs tools are useless without the kernel driver, and the ISO
+# strips /lib/modules: pull the package matching the boot kernel (field
+# round 2026-12-05: forensics chroot died on "unknown parameter 'subvol'"
+# from a stale hand-placed btrfs.ko).
+if ! modprobe btrfs >/dev/null 2>&1; then
+    MISSING="$MISSING linux-virt"
+fi
 DRY=""
 for a in "$@"; do [ "$a" = "--dry-run" ] && DRY=1; done
 if [ -n "$MISSING" ] && [ -z "$DRY" ]; then
@@ -62,6 +69,14 @@ if [ -n "$MISSING" ] && [ -z "$DRY" ]; then
         $MISSING || { echo "ERROR: apk add$MISSING failed"; exit 1; }
 elif [ -n "$MISSING" ]; then
     echo "WARN: dry-run would install live tools:$MISSING" >&2
+fi
+modprobe btrfs >/dev/null 2>&1 ||
+    echo "WARN: kernel btrfs driver still missing (linux-virt version != $(uname -r)?)" >&2
+
+# ---- live-host sshd: every install session remotely reachable ----
+# (SKIP_SSHD=1 to opt out; needs LAN, which the install needs anyway.)
+if [ -z "$DRY" ] && [ -z "${SKIP_SSHD:-}" ]; then
+    sh "$PAYLOAD/arch-live-ssh.sh" || echo "WARN: live sshd setup failed; continuing on the console" >&2
 fi
 
 # ---- secrets: shipped payload file, else prompt for root + install user ----
