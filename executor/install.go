@@ -148,6 +148,13 @@ func cmdInstall(args []string) error {
 		}
 		fmt.Printf("seeded %s -> %s\n", binary, dst)
 	}
+	// stage the machine's own config where its future applies read it
+	// (the default /etc/kodos/config.lua), exactly like the secrets sidecar
+	// below. A config that already writes that path via its files section
+	// wins; a DIR/layered entry is left to the config's own sibling-embed.
+	if err := stageConfig(root, entry, config); err != nil {
+		return err
+	}
 	// the secrets sidecar must live where the machine's own future applies
 	// read it (next to the target's config), same as the old script did
 	if secrets := filepath.Join(confDir, "secrets.json"); lexists(secrets) {
@@ -196,6 +203,30 @@ func copyFile(src, dst string, mode os.FileMode) error {
 		return err
 	}
 	return out.Close()
+}
+
+// stageConfig seeds the installed machine's own config into the target root at
+// /etc/kodos/config.lua — the exact path day-2 `kodos apply` defaults to — so
+// the toolchain left on the machine can actually find its config. (odin
+// reinstall 2026-12-05: the config embedded machine-id but never config.lua,
+// so the binary was present but blind.) Mirrors the secrets.json staging in
+// cmdInstall. A config whose files section already wrote that path during
+// apply wins (skipped); a DIR/layered entry is skipped too, because only its
+// base resolves to entry and copying just the base would strand sibling()
+// layers that were never copied — those configs carry their own embed.
+func stageConfig(root, entry, configArg string) error {
+	dst := filepath.Join(root, "etc", "kodos", "config.lua")
+	if lexists(dst) {
+		return nil // config-declared config.lua wins
+	}
+	if fi, err := os.Stat(configArg); err == nil && fi.IsDir() {
+		return nil // layered entry: no single self-contained config to copy
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	fmt.Printf("staged config -> %s\n", strings.TrimPrefix(dst, root))
+	return copyFile(entry, dst, 0o644)
 }
 
 // configDevice: first quoted "/dev/..." in the config source (what the old
