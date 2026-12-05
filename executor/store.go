@@ -1043,6 +1043,86 @@ func (s *system) userGenRefs() (map[string]bool, bool) {
 	return refs, true
 }
 
+// gcUserStore reclaims user-store entries no surviving user generation
+// references (#49): the user-side twin of the system store GC. Runs right
+// after userPruneGenerations so the pruned generations' hardlinks are gone
+// and the unlink actually frees space. Entries are <store>/<pkg>/<version>
+// dirs; refs come from every surviving numbered generation stamp (AUR pins
+// included — same metadata). kodos shell shares this store, but shell.go
+// already declares its entries re-fetchable, and ephemeral shell fetches
+// are exactly the garbage this collects. Any unreadable surviving stamp
+// skips the whole GC (fail-closed, system parity); zero generations also
+// skips — nothing to base a decision on. Build dirs are NOT touched:
+// incremental-rebuild state, a different concern.
+func gcUserStore(genRoot, userStore string) error {
+	gens := userGenerations(genRoot)
+	if len(gens) == 0 {
+		return nil
+	}
+	refs := map[string]bool{}
+	for _, g := range gens {
+		r, ok := readGenPackages(filepath.Join(genRoot, strconv.Itoa(g)))
+		if !ok {
+			fmt.Printf("gc: user generation %d stamp unreadable — skipping store GC\n", g)
+			return nil
+		}
+		for ref := range r {
+			refs[ref] = true
+		}
+	}
+	pkgs, err := os.ReadDir(userStore)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	freed, freedBytes := 0, int64(0)
+	for _, p := range pkgs {
+		if !p.IsDir() {
+			continue
+		}
+		pkgDir := filepath.Join(userStore, p.Name())
+		vers, err := os.ReadDir(pkgDir)
+		if err != nil {
+			continue
+		}
+		for _, v := range vers {
+			verDir := filepath.Join(pkgDir, v.Name())
+			if !v.IsDir() || refs[p.Name()+"@"+v.Name()] {
+				continue
+			}
+			freedBytes += dirSizeBytes(verDir)
+			if err := os.RemoveAll(verDir); err != nil {
+				return err
+			}
+			freed++
+		}
+		if rest, err := os.ReadDir(pkgDir); err == nil && len(rest) == 0 {
+			os.Remove(pkgDir) // drop the pkg dir once its last version went
+		}
+	}
+	if freed > 0 {
+		fmt.Printf("gc: freed %d entries (~%d MiB)\n", freed, (freedBytes+(1<<20)-1)/(1<<20))
+	}
+	return nil
+}
+
+// dirSizeBytes sums logical bytes of the regular files under dir.
+func dirSizeBytes(dir string) int64 {
+	var total int64
+	filepath.WalkDir(dir, func(_ string, d os.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return nil // unreadable corner: count what we can
+		}
+		if fi, err := d.Info(); err == nil {
+			total += fi.Size()
+		}
+		return nil
+	})
+	return total
+}
+
 // pruneGenDirs removes generation directories not in survivorMap.
 func (s *system) pruneGenDirs(existingGens []int, survivorMap map[int]bool) error {
 	for _, g := range existingGens {

@@ -408,6 +408,11 @@ func userApply(args []string) error {
 	if err := userPruneGenerations(genRoot, 4, []int{n}); err != nil {
 		return err
 	}
+	// #49: after the gen prune on purpose — pruned gens' hardlinks are gone,
+	// so the store unlink actually frees space.
+	if err := gcUserStore(genRoot, userStore); err != nil {
+		return err
+	}
 	return nil
 }
 
