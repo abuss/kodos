@@ -51,6 +51,28 @@ command -v parted    >/dev/null || MISSING="$MISSING parted"
 command -v mkfs.ext4 >/dev/null || MISSING="$MISSING e2fsprogs"
 command -v mkfs.btrfs >/dev/null || MISSING="$MISSING btrfs-progs"
 command -v lsblk     >/dev/null || MISSING="$MISSING util-linux"
+# userspace btrfs tools are useless without the kernel driver. The standard
+# ISO carries the full module tree as /boot/modloop-<variant>; if boot still
+# has no btrfs.ko, apk the package matching the RUNNING kernel (variant and
+# version both derive from uname — network repos drift per Alpine point
+# release; field round 2026-12-05).
+if ! modprobe btrfs >/dev/null 2>&1; then
+    . /etc/os-release
+    KVER=v${VERSION_ID%.*}
+    KVAR=$(uname -r | sed -nE 's/.*-(lts|virt)$/\1/p')
+    [ -n "$KVAR" ] || KVAR=lts
+    KREL=$(uname -r | sed -E 's/^([0-9.]+)-([0-9]+)-(lts|virt)$/\1-r\2/')
+    echo "installing live kernel modules: linux-$KVAR=$KREL"
+    apk add --allow-untrusted \
+        --repository "$PAYLOAD/repo" \
+        --repository "https://dl-cdn.alpinelinux.org/alpine/$KVER/main" \
+        "linux-$KVAR=$KREL" 2>/dev/null ||
+        apk add --allow-untrusted \
+            --repository "https://dl-cdn.alpinelinux.org/alpine/$KVER/main" \
+            "linux-$KVAR" || true
+    modprobe btrfs >/dev/null 2>&1 ||
+        echo "WARN: no kernel btrfs driver for $(uname -r) — btrfs mounts will fail" >&2
+fi
 DRY=""
 for a in "$@"; do [ "$a" = "--dry-run" ] && DRY=1; done
 if [ -n "$MISSING" ] && [ -z "$DRY" ]; then
@@ -62,6 +84,14 @@ if [ -n "$MISSING" ] && [ -z "$DRY" ]; then
         $MISSING || { echo "ERROR: apk add$MISSING failed"; exit 1; }
 elif [ -n "$MISSING" ]; then
     echo "WARN: dry-run would install live tools:$MISSING" >&2
+fi
+modprobe btrfs >/dev/null 2>&1 ||
+    echo "WARN: kernel btrfs driver still missing (linux-virt version != $(uname -r)?)" >&2
+
+# ---- live-host sshd: every install session remotely reachable ----
+# (SKIP_SSHD=1 to opt out; needs LAN, which the install needs anyway.)
+if [ -z "$DRY" ] && [ -z "${SKIP_SSHD:-}" ]; then
+    sh "$PAYLOAD/arch-live-ssh.sh" || echo "WARN: live sshd setup failed; continuing on the console" >&2
 fi
 
 # ---- secrets: shipped payload file, else prompt for root + install user ----

@@ -100,7 +100,8 @@ stage_payload() {
     mkdir -p "$OUT/bin" "$OUT/indexes/arch" "$OUT/config"
     (cd "$REPO/executor" && CGO_ENABLED=0 go build -o "$OUT/bin/kodos" .)
     cp "$REPO"/build/usb/arch-config/*.lua "$OUT/config/"
-    cp "$REPO"/build/usb/arch-run-install.sh "$REPO"/build/usb/README-arch.md "$OUT/"
+    cp "$REPO"/build/usb/arch-run-install.sh "$REPO"/build/usb/arch-live-ssh.sh \
+        "$REPO"/build/usb/README-arch.md "$OUT/"
     fetch_arch_dbs
     stage_live_apks
     echo "Arch payload staged in $OUT:"
