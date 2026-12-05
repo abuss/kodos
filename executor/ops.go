@@ -409,6 +409,44 @@ func expandUUIDTokens(content string, uuidOf func(string) (string, error)) (stri
 	return out, firstErr
 }
 
+// machineIdToken is the {MACHINE_ID} placeholder in write_file content. A
+// generation tree makes /etc read-only at runtime, so PID1 cannot seed
+// /etc/machine-id on first boot; without it dbus-broker's broker child
+// ENOENTs on its machine-id read and the whole desktop chain dies (odin
+// 2026-12-05). The Arch backend emits the token; the executor resolves it at
+// apply time — it is per-host identity, not declarable config, so Lua cannot
+// know it (same reason as {UUID:}).
+var machineIdToken = regexp.MustCompile(`\{MACHINE_ID\}`)
+var machineIdValid = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// expandMachineIdTokens is pure (selftested): machineId resolves the host's
+// machine id; any failure aborts (a half-written machine-id would fail boot).
+// There is no argument to substitute, so a single resolve covers every token.
+func expandMachineIdTokens(content string, machineId func() (string, error)) (string, error) {
+	if !machineIdToken.MatchString(content) {
+		return content, nil
+	}
+	id, err := machineId()
+	if err != nil {
+		return content, fmt.Errorf("token {MACHINE_ID}: %w", err)
+	}
+	if !machineIdValid.MatchString(id) {
+		return content, fmt.Errorf("token {MACHINE_ID}: %q is not 32 lowercase hex", id)
+	}
+	return machineIdToken.ReplaceAllString(content, id), nil
+}
+
+// resolveMachineId is pure (selftested): keep an existing valid machine-id
+// byte-for-byte (identity must be stable across applies), else mint a new
+// one from newId(). Only an absent/corrupt id is regenerated.
+func resolveMachineId(existing string, newId func() (string, error)) (string, error) {
+	id := strings.TrimSpace(existing)
+	if machineIdValid.MatchString(id) {
+		return id, nil
+	}
+	return newId()
+}
+
 func settingsKey(k string) string {
 	var b strings.Builder
 	up := true

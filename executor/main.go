@@ -17,6 +17,7 @@ package main
 import (
 	"archive/tar"
 	"compress/gzip"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -593,6 +594,10 @@ func (e *executor) writeFile(act map[string]any) error {
 	if err != nil {
 		return fmt.Errorf("write_file %s: %w", path, err)
 	}
+	content, err = expandMachineIdTokens(content, e.targetMachineId)
+	if err != nil {
+		return fmt.Errorf("write_file %s: %w", path, err)
+	}
 	mode := os.FileMode(0o644)
 	if s, ok := act["mode"].(string); ok { // config `files` entries carry it
 		m, perr := strconv.ParseInt(s, 8, 32) // "0600" is a valid base-8 literal
@@ -620,6 +625,21 @@ func (e *executor) writeFileTo(path, content string, mode os.FileMode) error {
 	// WriteFile KEEPS the mode of a pre-existing file: a managed write with a
 	// different mode (the 0600 secrets sidecar) must never inherit an old one.
 	return os.Chmod(p, mode)
+}
+
+// targetMachineId reads the target's existing /etc/machine-id (so the id is
+// stable across applies) or, if absent/corrupt, generates a fresh random 32
+// lowercase hex id — the same shape systemd-machine-id-setup produces.
+func (e *executor) targetMachineId() (string, error) {
+	p := e.s.chrootResolve(filepath.Join(e.s.chroot, "etc/machine-id"))
+	existing, _ := os.ReadFile(p)
+	return resolveMachineId(string(existing), func() (string, error) {
+		var b [16]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			return "", err
+		}
+		return hex.EncodeToString(b[:]), nil
+	})
 }
 
 // installPackages resolves the FULL dependency closure with apk's own
