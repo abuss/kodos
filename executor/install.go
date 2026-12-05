@@ -95,9 +95,12 @@ func cmdInstall(args []string) error {
 		if err != nil || st.Mode()&os.ModeDevice == 0 {
 			return fmt.Errorf("%s is not a block device on this machine (lsblk, then fix the config or pass --device)", device)
 		}
-		bi, err := os.ReadFile("/proc/mountinfo")
+		// /proc/self/mountinfo (not the top-level /proc/mountinfo, which is
+		// absent on some kernels' procfs — the live Alpine 3.24.4 media hit
+		// exactly that); same content, and it is the reading process's view.
+		bi, err := os.ReadFile("/proc/self/mountinfo")
 		if err != nil {
-			return fmt.Errorf("install: cannot read /proc/mountinfo: %w", err)
+			return fmt.Errorf("install: cannot read /proc/self/mountinfo: %w", err)
 		}
 		for _, d := range bootedDisks(string(bi)) {
 			if d == parentDisk(device) {
@@ -227,8 +230,8 @@ func parentDisk(dev string) string {
 	return filepath.Join(filepath.Dir(dev), trimmed)
 }
 
-// bootedDisks: parent disks of every /dev/... source in
-// /proc/mountinfo. The install guard's "in use here" set.
+// bootedDisks: parent disks of every /dev/... source in the mountinfo table
+// (read as /proc/self/mountinfo by the install guard). The "in use here" set.
 func bootedDisks(mountinfo string) []string {
 	seen := map[string]bool{}
 	var out []string
