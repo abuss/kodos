@@ -10,13 +10,32 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 )
+
+// flatpakBootstrapDeferred: bootstrap installs chroot into a scratch root
+// whose /etc has no resolv.conf (nothing seeds one pre-boot), so chroot-side
+// DNS is dead and flatpak's remote-add/install die on hostname resolution
+// (killed the odin reinstall stream pre-bootloader, field round 2026-12-05).
+// Defer with a warning instead of failing the stream: the post-boot
+// `kodos apply` on a live system (working resolv.conf) converges remotes and
+// apps. Same warn-and-defer shape as the AUR bootstrap defer (#57). In-place
+// applies run against the live root, which has a resolv.conf, and never defer.
+func (e *executor) flatpakBootstrapDeferred() bool {
+	_, err := os.Stat(filepath.Join(e.s.chroot, "etc", "resolv.conf"))
+	return err != nil
+}
 
 func (e *executor) configureFlatpakRemote(act map[string]any) error {
 	name, url := field(act, "name"), field(act, "url")
 	if name == "" || url == "" {
 		return fmt.Errorf("configure_flatpak_remote: name/url required")
+	}
+	if e.flatpakBootstrapDeferred() {
+		fmt.Printf("WARNING: configure_flatpak_remote: target root has no /etc/resolv.conf (bootstrap) — flatpak remote %q deferred to first post-boot apply\n", name)
+		return nil
 	}
 	if out, err := e.chrootShOut(fmt.Sprintf("flatpak remote-add --if-not-exists %s %s", name, url)); err != nil {
 		return fmt.Errorf("configure_flatpak_remote %s: %s", name, strings.TrimSpace(out))
@@ -39,6 +58,10 @@ func (e *executor) installFlatpak(act map[string]any) error {
 	remote := field(act, "remote")
 	if remote == "" {
 		remote = "flathub"
+	}
+	if e.flatpakBootstrapDeferred() {
+		fmt.Printf("WARNING: install_flatpak: target root has no /etc/resolv.conf (bootstrap) — %d flatpak app(s) deferred to first post-boot apply\n", len(ids))
+		return nil
 	}
 	user := field(act, "user")
 	args := remote + " " + strings.Join(ids, " ")
