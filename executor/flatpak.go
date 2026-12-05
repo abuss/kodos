@@ -13,18 +13,41 @@ import (
 	"strings"
 )
 
+// flatpakBootstrapDefer: apps/remotes are converging STATE — the post-boot
+// `kodos apply` on the live system re-runs them for free — so during a
+// bootstrap install (chroot != "/") any flatpak op failure is a WARNING and
+// a defer, never a stream killer. The resolv.conf-absence guard (#58) was
+// wrong: ensureChrootMounts seeds one into the chroot (ops.go), so it never
+// fired while chroot-side DNS was still dead ("Could not resolve hostname"
+// killed the odin stream pre-bootloader, field round 2026-12-05). On the
+// live root (chroot "/") failures stay fatal: there is no later apply.
+func (e *executor) flatpakBootstrapDefer(op string, out string) bool {
+	if e.s.chroot == "/" {
+		return false
+	}
+	fmt.Printf("WARNING: %s: %s — deferred to first post-boot apply (bootstrap)\n",
+		op, strings.TrimSpace(out))
+	return true
+}
+
 func (e *executor) configureFlatpakRemote(act map[string]any) error {
 	name, url := field(act, "name"), field(act, "url")
 	if name == "" || url == "" {
 		return fmt.Errorf("configure_flatpak_remote: name/url required")
 	}
 	if out, err := e.chrootShOut(fmt.Sprintf("flatpak remote-add --if-not-exists %s %s", name, url)); err != nil {
+		if e.flatpakBootstrapDefer(fmt.Sprintf("configure_flatpak_remote %s", name), out) {
+			return nil
+		}
 		return fmt.Errorf("configure_flatpak_remote %s: %s", name, strings.TrimSpace(out))
 	}
 	// remotes are per-instance: user-scope installs need it in the user's
 	// own instance too.
 	for _, u := range strList(act, "users") {
 		if out, err := e.chrootShOut(fmt.Sprintf("su - %s -c \"flatpak remote-add --user --if-not-exists %s %s\"", u, name, url)); err != nil {
+			if e.flatpakBootstrapDefer(fmt.Sprintf("configure_flatpak_remote %s (user %s)", name, u), out) {
+				continue
+			}
 			return fmt.Errorf("configure_flatpak_remote %s (user %s): %s", name, u, strings.TrimSpace(out))
 		}
 	}
@@ -50,6 +73,9 @@ func (e *executor) installFlatpak(act map[string]any) error {
 	}
 	fmt.Printf("  flatpak install %s: %s\n", remote, strings.Join(ids, " "))
 	if out, err := e.chrootShOut(script); err != nil {
+		if e.flatpakBootstrapDefer(fmt.Sprintf("install_flatpak %s", remote), out) {
+			return nil
+		}
 		return fmt.Errorf("install_flatpak %s: %s", remote, strings.TrimSpace(out))
 	}
 	return nil
