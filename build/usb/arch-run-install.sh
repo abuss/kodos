@@ -49,6 +49,7 @@ fi
 MISSING=""
 command -v parted    >/dev/null || MISSING="$MISSING parted"
 command -v mkfs.ext4 >/dev/null || MISSING="$MISSING e2fsprogs"
+command -v mkfs.btrfs >/dev/null || MISSING="$MISSING btrfs-progs"
 command -v lsblk     >/dev/null || MISSING="$MISSING util-linux"
 DRY=""
 for a in "$@"; do [ "$a" = "--dry-run" ] && DRY=1; done
