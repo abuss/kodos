@@ -7,7 +7,7 @@ distro is declared **once**, in the config, as `repos.base.type`:
 | `repos.base.type` | backend | package source | init system |
 |-------------------|---------|----------------|-------------|
 | `"apk"`   | `backends/alpine.lua` | Alpine `main`+`community` (apkindex) | OpenRC |
-| `"arch"`  | `backends/arch.lua`   | pacman `core`+`extra` (`desc` snapshot) | systemd |
+| `"arch"`  | `backends/arch.lua`   | pacman `core`+`extra` (`desc` records) | systemd |
 
 **Both distros install with the same command set.** `kodos install` is
 distro-neutral: it wraps `apply`, and `apply`'s index/lock step branches on
@@ -20,7 +20,8 @@ sequence on 2026-12-05.
 
 The **live install host is the Alpine 3.24 standard ISO for BOTH targets.** The
 install payload grafted read-only at `/kodos` carries a static `kodos` binary,
-package index snapshots, the machine config, and live-tool apks. Nothing
+the machine config, and live-tool apks — no index snapshots (the executor
+fetches them live). Nothing
 package-related runs on the live stick except Alpine `apk` (host tooling only);
 the target installs by extracting packages directly, never via pacman/apk.
 
@@ -52,7 +53,7 @@ target; see build/usb/README-arch.md.)
 
 Both builders run from the repo root and build the `kodos` binary themselves
 (`CGO_ENABLED=0 go build ./executor`). They share the ISO builder; only the
-staged payload (indexes + config) differs.
+staged payload (the config) differs; neither ships index snapshots.
 
 **Alpine target:**
 
@@ -62,9 +63,10 @@ sh build/usb/mkinstall-iso.sh                   # ISO only -> build/usb/iso/kodo
 STAGE_ONLY=1 sh build/usb/mkinstall-usb.sh      # inspect payload only
 ```
 
-**Arch target:** needs host `pacman` as the Arch sync-DB **trust oracle** (it
-signs `core`/`extra`). On a non-pacman dev host, stage `desc` snapshots once
-from a pacman machine and point `ARCH_DESC_DIR` at them.
+**Arch target:** runs host `pacman -Sy` once as a build-time DB **sanity
+check** (the trust oracle; its output is verified, never shipped). On a
+non-pacman dev host, point `ARCH_DESC_DIR` at known `desc` snapshots from a
+pacman machine to skip the oracle.
 
 ```sh
 sudo sh build/usb/mkinstall-arch-usb.sh /dev/sdX                    # root pacman available
@@ -84,8 +86,9 @@ cached Alpine ISO version.
 
 - `bin/kodos` — the static binary; the same file lands as `/usr/bin/kodos`
   on both flows (via `kodos install --binary`).
-- Alpine: `indexes/{main,community}-324.apkindex`, `config/alpine-machine.lua` (+ `secrets.json` when shipped), `repo/x86_64/*.apk`, `run-install.sh`.
-- Arch: `indexes/arch/{core,extra}.desc`, `config/arch-machine.lua`, `repo/x86_64/*.apk` (parted/util-linux/e2fsprogs/btrfs-progs), `arch-run-install.sh`, `arch-live-ssh.sh`.
+- Alpine: `config/alpine-machine.lua` (+ `secrets.json` when shipped), `repo/x86_64/*.apk`, `run-install.sh`.
+- Arch: `config/arch-machine.lua`, `repo/x86_64/*.apk` (parted/util-linux/e2fsprogs/btrfs-progs), `arch-run-install.sh`, `arch-live-ssh.sh`.
+No `indexes/`: both media lock against indexes `kodos install` fetches LIVE.
 
 The `repo/x86_64/*.apk` live-tool apks (`parted`, `util-linux`, `e2fsprogs`,
 `btrfs-progs`) equip the **Alpine live host** for the executor's storage ops;
@@ -266,7 +269,7 @@ never the target), prompts for passwords into `config/secrets.json`, then
 `exec`s the first-class `kodos install --config <payload config> --binary
 <payload kodos>`. The index fetch, generate→lock→exec sequence, disk guards,
 confirmation and binary seeding all happen INSIDE `kodos install` (it fetches
-the apk indexes LIVE from the mirror; media snapshots are a cache).
+the apk indexes LIVE from the mirror; the media ships no snapshots).
 Supports `--dry-run --yes --force-wipe --device /dev/sdX`.
 
 > The same `kodos install` command works directly on any Alpine host:
