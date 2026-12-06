@@ -54,7 +54,7 @@ alpine)
     CFG_DIR=$REPO/build/usb/config
     EXTRA_FILES="$REPO/build/usb/run-install.sh"
     DOC=README.md; RUN=run-install.sh; MACHINE=alpine-machine.lua
-    ISO_SCRIPT=mkinstall-iso.sh; KISO=$CACHE/kodos-install-$REL.iso
+    KISO=$CACHE/kodos-install-$REL.iso
     CONFIRM_MSG="ALL DATA ON $DEV WILL BE DESTROYED (kodos install USB, Alpine $REL)."
     ;;
 arch)
@@ -63,7 +63,7 @@ arch)
     CFG_DIR=$REPO/build/usb/arch-config
     EXTRA_FILES="$REPO/build/usb/arch-run-install.sh $REPO/build/usb/arch-live-ssh.sh"
     DOC=README-arch.md; RUN=arch-run-install.sh; MACHINE=arch-machine.lua
-    ISO_SCRIPT=mkinstall-arch-iso.sh; KISO=$CACHE/kodos-arch-install-$REL.iso
+    KISO=$CACHE/kodos-arch-install-$REL.iso
     CONFIRM_MSG="ALL DATA ON $DEV WILL BE DESTROYED (kodos install USB, Arch x86_64)."
     ;;
 esac
@@ -186,8 +186,8 @@ printf 'type the device name to confirm: '
 read -r CONFIRM
 [ "$CONFIRM" = "$DEV" ] || { echo "not confirmed; aborted"; exit 1; }
 
-sh "$(dirname "$0")/$ISO_SCRIPT"
-[ -s "$KISO" ] || { echo "ERROR: $ISO_SCRIPT produced no $KISO"; exit 1; }
+TARGET=$TARGET sh "$(dirname "$0")/mkinstall-iso.sh"
+[ -s "$KISO" ] || { echo "ERROR: mkinstall-iso.sh produced no $KISO"; exit 1; }
 echo "dd $KISO -> $DEV"
 dd if="$KISO" of="$DEV" bs=4M status=progress oflag=sync
 sync

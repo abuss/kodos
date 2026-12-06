@@ -28,7 +28,7 @@ sudo sh build/usb/mkinstall-usb.sh arch /dev/sdX
 ARCH_DESC_DIR=/tmp/opencode/arch sh build/usb/mkinstall-usb.sh arch /dev/sdX
 
 # ISO alone (no device touched)
-ARCH_DESC_DIR=/tmp/opencode/arch sh build/usb/mkinstall-arch-iso.sh
+ARCH_DESC_DIR=/tmp/opencode/arch TARGET=arch sh build/usb/mkinstall-iso.sh
 ```
 
 `ARCH_MIRROR=...` changes only the build-time desc source. The target's mirror
