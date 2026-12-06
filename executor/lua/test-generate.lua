@@ -261,6 +261,25 @@ assert(ft:find('"path": "/etc/kodos/secrets.json"', 1, true)
        "files writes must precede install_packages")
 os.remove("_scratch_files.lua")
 
+-- files src: binary payloads (face/background images) travel as base64
+-- with an explicit encoding tag; src resolves relative to the declaring layer
+local bbin = assert(io.open("_scratch_blob.bin", "wb"))
+bbin:write("\1\2\255")
+bbin:close()
+local s_ft = assert(io.open("_scratch_src.lua", "w"))
+s_ft:write([[
+return { files = {
+    blob = { path = "/usr/share/blob", src = "_scratch_blob.bin" },
+} }
+]])
+s_ft:close()
+local st = run("../../example/eszkoz/system.lua _scratch_src.lua")
+assert(st:find('"content": "AQL/"', 1, true)
+       and st:find('"encoding": "base64"', 1, true),
+       "a files src entry must emit base64 content + encoding")
+os.remove("_scratch_src.lua")
+os.remove("_scratch_blob.bin")
+
 -- a service entry's stray keys are settings; without a backend settings file
 -- they must abort GENERATION, naming the service (field-tested: this used to
 -- surface only as an anonymous exec-time configure_service failure)

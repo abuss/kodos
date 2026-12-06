@@ -218,11 +218,15 @@ M.schema = {
         -- authoring categories internally and exports the flat .all)
         packages = { optional = tagged_list },
 
-        -- managed single-file writes: name -> {path, content, mode?}.
+        -- managed single-file writes: name -> {path, content|src, mode?}.
         -- Emitted as generic write_file ops (IR #6); mode is an OCTAL STRING
-        -- ("0600"), absent = the executor's default 0644.
+        -- ("0600"), absent = the executor's default 0644. src names a host
+        -- file (relative to the declaring layer): the generator reads it and
+        -- ships the bytes base64, so binary payloads survive the IR.
         files = { optional = { dict_of = { record = {
-            path = "string", content = "string",
+            path = "string",
+            content = { optional = "string" },
+            src = { optional = "string" },
             mode = { optional = "string" },
         } } } },
 
@@ -247,7 +251,8 @@ function M.validateUser(env)
     } }
     local file_spec = { record = {
         path = "string",
-        content = "string",
+        content = { optional = "string" },
+        src = { optional = "string" },
         mode = { optional = "string" },
     } }
     local schema = { record = {
@@ -260,6 +265,10 @@ function M.validateUser(env)
 
     for name, f in pairs(env.files or {}) do
         if type(f) == "table" and type(f.path) == "string" then
+            if (f.content == nil) == (f.src == nil) then
+                errs[#errs + 1] = "$.files." .. name
+                    .. ": must set exactly one of content or src"
+            end
             local path = f.path
             local escaped = path:sub(1, 1) == "/"
             for segment in path:gmatch("[^/]+") do
@@ -323,6 +332,10 @@ function M.validate(conf)
                 errs[#errs + 1] = "$.files." .. fname
                     .. ': mode must be an octal string, e.g. "0600" (got '
                     .. tostring(f.mode) .. ")"
+            end
+            if (f.content == nil) == (f.src == nil) then
+                errs[#errs + 1] = "$.files." .. fname
+                    .. ": must set exactly one of content or src"
             end
         end
     end

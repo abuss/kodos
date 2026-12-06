@@ -155,6 +155,17 @@ return { files = {
 assert(has("$.files.cfg: path must be absolute"), "relative files path not rejected")
 assert(has('$.files.sec: mode must be an octal string'), "non-octal files mode not rejected")
 
+-- files content XOR src: src is the generator-read file variant (binary
+-- payloads); an entry must carry exactly one of the two
+has = scratch_layer("_scratch_v10b.lua", [[
+return { files = {
+    both = { path = "/etc/a", content = "x", src = "b.bin" },
+    none = { path = "/etc/b" },
+} }
+]])
+assert(has("$.files.both: must set exactly one of content or src"), "content+src not rejected")
+assert(has("$.files.none: must set exactly one of content or src"), "missing content and src not rejected")
+
 -- Test: locale.extra as optional list
 has = scratch_layer("_scratch_v11.lua", [[
 return {

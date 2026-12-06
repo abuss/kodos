@@ -19,6 +19,7 @@ import (
 	"compress/gzip"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -597,6 +598,18 @@ func (e *executor) writeFile(act map[string]any) error {
 	content, err = expandMachineIdTokens(content, e.targetMachineId)
 	if err != nil {
 		return fmt.Errorf("write_file %s: %w", path, err)
+	}
+	// config `files` src entries arrive base64-encoded (the IR JSON transport
+	// is text-only); tokens above never match inside base64, so expand first.
+	if enc, _ := act["encoding"].(string); enc != "" {
+		if enc != "base64" {
+			return fmt.Errorf("write_file %s: unknown encoding %q", path, enc)
+		}
+		raw, derr := base64.StdEncoding.DecodeString(content)
+		if derr != nil {
+			return fmt.Errorf("write_file %s: bad base64 content: %w", path, derr)
+		}
+		content = string(raw)
 	}
 	mode := os.FileMode(0o644)
 	if s, ok := act["mode"].(string); ok { // config `files` entries carry it
