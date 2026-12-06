@@ -12,7 +12,7 @@
 -- detected by format, closure resolved internally (no apk-tools needed).
 -- Output: JSON on stdout.
 --
--- Deviation from the GENERATION_STORAGE_SUMMARY sketch: packages map to
+-- Deviation from the GENERATION_STORAGE_SUMMARY sketch (docs/history/): packages map to
 -- {version, checksum} records (the IR {name,version,checksum} hook), and
 -- timestamp/config_hash are omitted HERE so this output is byte-deterministic
 -- from a given index snapshot; the executor stamps those at creation time.

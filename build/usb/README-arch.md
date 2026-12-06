@@ -5,7 +5,9 @@ Alpine 3.24 standard ISO**; the payload grafted at `/kodos` carries a static
 `kodos` binary, Arch sync-DB `desc` snapshots, and a standalone Arch machine
 config. Pacman is only the **build-time DB trust oracle** — it never runs on
 the live stick or on the installed target. The target has **no local Arch
-repo, no `kodos.apk`, and no `self-update`**: static `/usr/bin/kodos` only.
+repo, no `kodos.apk`**: static `/usr/bin/kodos` only. (`kodos selfupdate`
+exists on Arch — see Self-update below — but a fresh media target has no git
+repo or Go toolchain, so it must be set up first.)
 
 The target is milestone-1 parity: GRUB EFI, systemd, NetworkManager, ssh,
 users. No desktop.
@@ -147,11 +149,14 @@ new generation. Package fetch still verifies SHA256 and falls back to
 `archive.archlinux.org` when the mirror drops a pinned file. Fresh installs ship
 `ca-certificates` so the target can validate those HTTPS mirrors.
 
-There is **no self-update** on Arch: `kodos apply` rebuilds the *system*
-generation, not the `/usr/bin/kodos` binary. Apply does carry the active binary
-into every new generation, so it stays available after generation changes and
-rollback. To change `kodos` itself, replace `/usr/bin/kodos` directly from
-fresh media.
+`kodos apply` rebuilds the *system* generation, not the `/usr/bin/kodos`
+binary — but Arch **does** have `kodos selfupdate`: it rebuilds kodos from
+its git repo on the target (git + Go required there), publishes the new
+package into the local file:// repo (`build/mkarchrepo.sh`), and applies
+with the new binary. Apply itself carries the active binary into every new
+generation, so it stays available after generation changes and rollback.
+Manual fallback (also the way on a fresh media target): replace
+`/usr/bin/kodos` directly from fresh media.
 
 `/root` and `/home` are single persistent directories on the live root, not
 copies inside each generation. SSH keys, shell history and user files survive
@@ -160,7 +165,8 @@ whose `/root`/`/home` were generation-scoped symlinks, preserving their data.
 
 A target whose `/usr/bin/kodos` predates the embedded-CA-bundle fix cannot reach
 the HTTPS mirror, so `kodos apply` fails with a TLS `x509` error. Replace the
-binary from fresh media (Arch has no `self-update`); installing `ca-certificates`
+binary from fresh media (or run `kodos selfupdate` once the git repo + Go are
+on the target); installing `ca-certificates`
 alone is not enough — see Troubleshooting.
 
 ## Troubleshooting

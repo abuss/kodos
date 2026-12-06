@@ -105,7 +105,7 @@ Executor contract:
   fails visibly — nothing floats.
 - `timestamp` / `config_hash` are deliberately absent from the Lua output
   so it is byte-deterministic per index snapshot; the executor stamps them
-  when it materializes a generation (per the GENERATION_STORAGE_SUMMARY
+  when it materializes a generation (per the GENERATION_STORAGE_SUMMARY in docs/history/
   sketch).
 - rollback = activate an older generation whose metadata already pins the
   old versions; nothing to re-resolve.
