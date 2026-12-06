@@ -12,13 +12,11 @@ distro is declared **once**, in the config, as `repos.base.type`:
 **Both distros install with the same command set.** `kodos install` is
 distro-neutral: it wraps `apply`, and `apply`'s index/lock step branches on
 `repoType` — `arch` → pacman `desc` indexes, otherwise Alpine `APKINDEX`
-indexes (`apply.go:105-129`, `336-437`). So `kodos install --config <alpine.lua>`
-works on an Alpine target just as well. The shipped **Alpine media script**
-(`run-install.sh`) happens to use the older explicit `generate.lua →
-lockfile.lua → kodos exec` sequence because it predates the `kodos install`
-command (script 2026-11-16, command 2026-11-29) and was never migrated to it —
-not because Alpine cannot use it. Wherever this document contrasts the two
-installers, it is contrasting the **scripts**, not the distros.
+indexes (`apply.go:105-129`, `336-437`). The shipped media launchers for
+BOTH targets (Alpine `run-install.sh`, Arch `arch-run-install.sh`) call
+`kodos install --config <machine.lua> --binary …` — the Alpine script was
+migrated off the older explicit `generate.lua → lockfile.lua → kodos exec`
+sequence on 2026-12-05.
 
 The **live install host is the Alpine 3.24 standard ISO for BOTH targets.** The
 install payload grafted read-only at `/kodos` carries a static `kodos` binary,
@@ -27,7 +25,7 @@ package-related runs on the live stick except Alpine `apk` (host tooling only);
 the target installs by extracting packages directly, never via pacman/apk.
 
 Worked examples below:
-- **Alpine target** — the reference media (`build/usb/`), layered config.
+- **Alpine target** — the reference media (`build/usb/`), standalone config.
 - **Arch target** — **odin** (btrfs pool), standalone config.
 
 > Companion READMEs (also burn onto the sticks): `build/usb/README.md` (Alpine)
@@ -83,8 +81,8 @@ cached Alpine ISO version.
 **Payload contents (read-only at `/kodos`):**
 
 - `bin/kodos` — the static binary; the same file lands as `/usr/bin/kodos`
-  (Arch: via `--binary`; Alpine: `run-install.sh` installs it into gen 0).
-- Alpine: `indexes/{main,community}-324.apkindex`, `config/{config.lua,machine.lua,target-config.lua}`, `repo/x86_64/*.apk`, `run-install.sh`.
+  on both flows (via `kodos install --binary`).
+- Alpine: `indexes/{main,community}-324.apkindex`, `config/alpine-machine.lua` (+ `secrets.json` when shipped), `repo/x86_64/*.apk`, `run-install.sh`.
 - Arch: `indexes/arch/{core,extra}.desc`, `config/arch-machine.lua`, `repo/x86_64/*.apk` (parted/util-linux/e2fsprogs/btrfs-progs), `arch-run-install.sh`, `arch-live-ssh.sh`.
 
 The `repo/x86_64/*.apk` live-tool apks (`parted`, `util-linux`, `e2fsprogs`,
@@ -147,31 +145,28 @@ Check **every time**:
   `"arch"`). Alpine base default `https://dl-cdn.alpinelinux.org/alpine/v3.24`;
   Arch base default `https://mirror.rackspace.com/archlinux` (`core`+`extra`).
 
-The two flows differ in **how the config is assembled**:
+Both flows assemble the config the **same way**: one self-contained FILE fed
+to the first-class `kodos install` command.
 
-### 4a. Alpine target — layered config
+### 4a. Alpine target — standalone config
 
-The Alpine media does **not** use a standalone file. `run-install.sh` runs the
-proven sequence:
+`build/usb/config/alpine-machine.lua` is one self-contained `return { ... }`
+(`repos.base.type="apk"`, the gpt+esp/root/home/swap layout, users, and
+`files`: the `/etc/machine-id` declaration — Alpine has no backend
+auto-emit — the mkinitfs kms-trim, plus the day-2 config embed with its
+sibling beside it). `run-install.sh` is a thin launcher (finds the payload,
+equips the live host's tools, handles the secrets prompt, refuses the stick
+it booted from) and calls:
 
 ```
-kodos lua generate.lua system.lua <config/machine.lua>   ->  actions.json
-kodos lua lockfile.lua ...         -- system.lua <machine.lua>  ->  generation-0.json
-kodos exec -actions ... -metadata ... -root ... [-secrets ...] [-dry-run]
+kodos install --config alpine-machine.lua --binary <payload kodos> --root /mnt/kodos-target [flags]
 ```
 
-`system.lua` is the **embedded base profile** (Alpine, `repos.base.type="apk"`,
-OpenRC services, the gpt+esp/root/home/swap layout with placeholder sizes).
-`config/machine.lua` carries only the **deltas** (a deep-merge overlay):
-`host_name`, the one `device` line, service toggles, the greeter packages.
-
-The machine's **day-2 self-management config** is a separate file,
-`config/target-config.lua`, landed into `/etc/kodos/config.lua` by `machine.lua`'s
-`files` section (`content = sibling("target-config.lua")`). It re-loads the
-embedded base (`require("system")`) and re-applies the same overlays. So on
-Alpine the day-2 config is a **layer on the embedded base**, and it is **not**
-auto-staged by `kodos install` (this flow uses `kodos exec`, not `kodos
-install`): keep the `config`/`sibling()` embed.
+There is no embedded base profile anymore: the binary ships only the Lua
+toolchain. The full eszkoz desktop tree lives in `example/eszkoz/` and is
+used as an ordinary config (`kodos install --config example/eszkoz/system.lua`
+— modular `system.lua` + `modules/` + `packages/`, or the monolithic
+`configuration.lua`; its parts resolve from the config's own directory).
 
 ### 4b. Arch target — standalone monolithic config
 
@@ -229,12 +224,11 @@ matching `uname -r` if `modprobe btrfs` fails, and adds `btrfs-progs`.
 | | Alpine (`apk`) | Arch (`arch`) |
 |---|---|---|
 | `/etc/machine-id` | **declared** by the config/base (no backend auto-emit) | **auto-emitted** by the backend (`arch.lua M.auto_machine_id`); config-declared wins. The executor keeps the target's existing valid 32-hex id, else `crypto/rand` 16-byte hex (`{MACHINE_ID}` resolved at apply time) |
-| `/etc/kodos/config.lua` | the shipped Alpine media lands it via the config's `files` section (`sibling("target-config.lua")`), because that media runs `kodos exec` (which has no auto-stage). Install the same Alpine config with `kodos install` instead and a **single-FILE** config auto-stages exactly like Arch; a layered/DIR config still embeds its own (copying just a base would strand `sibling()` layers) | **auto-staged** by `kodos install` (single FILE config). Layered/DIR configs still embed their own |
+| `/etc/kodos/config.lua` | **auto-staged** by `kodos install` (single FILE config). `alpine-machine.lua` also self-ships its own `files` embed: `/etc/kodos/config.lua` + the sibling `/etc/kodos/alpine-machine.lua` its `sibling()` calls read on day 2 | **auto-staged** by `kodos install` (single FILE config). Layered/DIR configs still embed their own |
 
 So: machine-id auto-emit is a **backend** fact — omit it on Arch, declare it on
 Alpine. config.lua auto-stage is a **command** fact — `kodos install` stages a
-single-FILE config for either distro; the shipped Alpine `kodos exec` media does
-not, so there keep the `config`/`sibling()` embed.
+single-FILE config for either distro; a layered/DIR config embeds its own.
 
 ### 4e. Passwords / secrets (both)
 
@@ -363,7 +357,7 @@ sh build/usb/mkinstall-usb.sh /dev/sdX
 # on stick:
 ifconfig eth0 up && udhcpc -i eth0
 D=$(find /media /run/media -maxdepth 4 -name run-install.sh | head -1); cp -a "${D%/*}" /root/kodos
-vi /root/kodos/config/machine.lua      # host_name + the /dev/sdX line
+vi /root/kodos/config/alpine-machine.lua   # host_name + the /dev/sdX line
 sh /root/kodos/run-install.sh --dry-run
 sh /root/kodos/run-install.sh
 # reboot -> kodos status

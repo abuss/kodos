@@ -140,4 +140,15 @@ else
     echo "installer did not refuse the live stick"; exit 1
 fi
 
+# Docs freshness: the runbooks must describe the shipped flow — no retired
+# media-config tokens, and the new config name must appear.
+for f in "$REPO/docs/INSTALL.md" "$REPO/build/usb/README.md"; do
+    if grep -q 'target-config\.lua\|config/machine\.lua' "$f"; then
+        echo "FAIL: $(basename "$(dirname "$f")")/$(basename "$f") names a retired media config"; exit 1
+    fi
+done
+grep -q 'alpine-machine\.lua' "$REPO/docs/INSTALL.md" || {
+    echo "FAIL: docs/INSTALL.md never mentions alpine-machine.lua"; exit 1
+}
+
 echo "test-alpine-media installer: ok"
