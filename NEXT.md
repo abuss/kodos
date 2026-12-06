@@ -1,14 +1,23 @@
-# Alpine Kodos — where we are, what is next
+# kodos — where we are, what is next
 
-Snapshot 2026-11-13. Review of the config schema work (`example/eszkoz/`,
-~1000 lines of Lua + docs) and the ranked path from here.
+Snapshot 2026-11-13, refreshed 2026-12-06 against main (61c5890). Review of
+the config schema work (`example/eszkoz/`, ~1000 lines of Lua + docs) and the
+ranked path from here. Shipped since this snapshot was written: `kodos
+install` as a first-class command, external-config migration (binary embeds
+only the toolchain), user-level install (`kodos user apply/status/rollback/
+shell`, #14; user environments are not system closure, #66), AUR (#13) +
+user-level AUR/flatpak (#48), user store GC (#49), parallel package fetch
+(#34), btrfs subvolumes (#35 — the eszkoz hosts run `@`/`@home`), Arch
+`kodos selfupdate`, and Drift CI (step 7 below: `tools/drift.sh`). Open
+tracked gaps are now issues: #12 Debian backend, #47 config-block dotfile
+renderer, #67 reflink-seeded user store.
 
 ## Where the schema landed (settled decisions)
 
 | Decision | Status |
 |---|---|
 | Lua generates commands; compiled executor executes | agreed, untouched since evaluation |
-| Storage = generation-apks model from day one (store + symlinks + etc/etc_default/etc_store) | in schema (`generations` section); no btrfs anywhere |
+| Storage = generation-apks model from day one (store + symlinks + etc/etc_default/etc_store) | in schema (`generations` section); btrfs + `subvol`/`subvolumes`/`default_subvol` shipped since (#35) |
 | Config is distro-neutral; distro declared once (`repos.base.type`) | **proven**: same config drives Alpine v3.24 / Arch / trixie |
 | Backends carry distro truth (map/drop, units, kernel variants, locales) | 3 backends, all names index-verified |
 | Two config forms (monolithic + modular) | equivalence-tested (`test-equivalence.lua`) |
@@ -396,7 +405,7 @@ HEAD behaviour (e.g. hook lines appearing after `activate_generation`, or
 repo apk for a known error string to confirm staleness (`strings <apk-binary> |
 grep "generation.*incomplete"`; 0 matches = pre-bef50c0 binary).
 
-**Rollback runnable gate**: `kodos rollback -to N` refuses (errors, current
+**Rollback runnable gate**: `kodos rollback [N]` refuses (errors, current
 alias untouched) if generation N is missing `sbin/init` or `bin/sh` — stranded
 debris generations from aborted bootstraps can no longer strand the machine.
 Plain `kodos rollback` skips non-runnable generations silently and picks the
@@ -590,13 +599,13 @@ top-level init entry before the ESP copy.)
 | 4 | ~~Version locking + generation metadata~~ | **DONE 2026-11-12** (`lockfile.lua`, `test-lock.lua`, IR.md contract) |
 | 5 | ~~Executor design + spike~~ | **SPIKE DONE 2026-11-12** (Go; store/generation core + install + network live-tested on a scratch root; remaining ops listed in item 5 above) |
 | 6 | Schema-gap backlog above (networking **done** 2026-11-12; display manager **done** 2026-11-17 via COSMIC machine-layer config) | fill gaps as real needs, not upfront |
-| 7 | Drift CI: re-fetch the 3 indexes + re-run all backends per Alpine release / weekly | `clang19→clang20` proved the failure mode is real |
-| 8 | Bare-metal install media (`build/usb/`) | **install DONE on real hardware 2026-11-16** (ISO path; field trap fixed at `ad2a9ac`); qemu E2E green; day-2 apply/rollback/self-update on the bare box not yet driven |
+| 7 | ~~Drift CI: re-fetch the 3 indexes + re-run all backends per Alpine release / weekly~~ | **DONE** — `tools/drift.sh` (3 indexes, all checkers, executor suites); `clang19→clang20` had proved the failure mode is real |
+| 8 | Bare-metal install media (`build/usb/`) | **install DONE on real hardware 2026-11-16** (ISO path; field trap fixed at `ad2a9ac`); qemu E2E green; day-2 apply/rollback + Arch selfupdate now driven (eszkoz/odin self-manage) |
 
-Suggested entry point: the **bare-metal paste round** (build/usb/ section
-above) — VM install-to-login and self-management are DONE (2026-11-16), so
-the unproven surface is now physical hardware: mkinstall-usb.sh on a real
-stick (parted partitioning after the ISO dd — sgdisk refuses the hybrid-DOS
-table: `Invalid partition data!`, field trap 2026-11-16), run-install.sh on a real disk,
-then apply/rollback/self-update on the bare box. Remaining non-executor
-work: the gaps above + step 6/7.
+Suggested entry point (2026-12): the bare-metal round is DONE end-to-end
+(install media on real sticks/disks, day-2 apply/rollback, Arch selfupdate),
+so what remains is the schema-gap backlog above — service ordering, an
+explicit mounts section, kernel-modules/initrd mechanism, OpenRC user
+services, static-IP connections — plus the open issues #12 (Debian
+backend), #47 (config-block dotfile renderer), #67 (reflink-seeded user
+store).
