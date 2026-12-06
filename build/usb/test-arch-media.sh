@@ -45,10 +45,11 @@ ARCH_DESC_DIR=$DESC_DIR STAGE_ONLY=1 OUT="$STAGE" \
     sh "$REPO/build/usb/mkinstall-arch-usb.sh" \
     > "$TDIR/arch-stage.log" 2>&1
 
-for f in bin/kodos indexes/arch/core.desc indexes/arch/extra.desc \
-         config/arch-machine.lua repo/x86_64/APKINDEX.tar.gz; do
+for f in bin/kodos config/arch-machine.lua repo/x86_64/APKINDEX.tar.gz; do
     [ -s "$STAGE/$f" ] || { echo "FAIL: missing staged $f"; exit 1; }
 done
+# installs fetch indexes LIVE; the payload must NOT ship stale snapshots
+[ ! -e "$STAGE/indexes" ] || { echo "FAIL: staged indexes/ is vestigial"; exit 1; }
 
 "$STAGE/bin/kodos" lua generate.lua "$STAGE/config/arch-machine.lua" \
     | grep -q '"ca-certificates"' || {

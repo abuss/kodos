@@ -6,8 +6,8 @@
 #
 # Payload staged under build/usb/stage (OUT=... overrides): bin/kodos (static,
 # from executor/), repo/x86_64 (live-host tools + APKINDEX; no kodos.apk),
-# indexes/ (3.24 main+community snapshots, cached in build/usb/iso/), config/
-# (standalone alpine-machine.lua), run-install.sh.
+# config/ (standalone alpine-machine.lua), run-install.sh. No index snapshots:
+# kodos install fetches every repo index LIVE from the mirror at startup.
 #
 # The stick = the kodos INSTALL ISO (mkinstall-iso.sh: Alpine standard ISO
 # re-mastered with xorriso, payload grafted read-only at /kodos) dd'd onto the
@@ -35,11 +35,17 @@ ISO_URL=https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-stand
 
 stage_payload() {
     rm -rf "$OUT"
-    mkdir -p "$OUT/bin" "$OUT/repo/x86_64" "$OUT/indexes" "$OUT/config"
+    mkdir -p "$OUT/bin" "$OUT/repo/x86_64" "$OUT/config"
     (cd "$REPO/executor" && CGO_ENABLED=0 go build -o "$OUT/bin/kodos" .)
     # kodos itself is this static binary — no kodos.apk, no repo needed to
     # deliver it (same as the Arch media). The repo below carries only the
     # live installer host's tools.
+    # build-cache index (pins the live-host tool apks below); not shipped
+    [ -s "$CACHE/main-324.apkindex" ] || {
+        mkdir -p "$CACHE"
+        curl -sf "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/APKINDEX.tar.gz" \
+            | tar -xzO APKINDEX > "$CACHE/main-324.apkindex"
+    }
     # parted + util-linux for the LIVE installer host (the standard ISO does
     # not ship them, the executor's storage ops need them): pinned to the
     # snapshot index versions, offline from the payload repo
@@ -55,14 +61,6 @@ stage_payload() {
     # payload-local index over exactly what we ship (live-host tools only)
     "$REPO/vm/apk-tools-static" index --allow-untrusted --no-warnings \
         -o "$OUT/repo/x86_64/APKINDEX.tar.gz" "$OUT"/repo/x86_64/*.apk
-    for r in main community; do             # lockfile.lua index snapshots
-        [ -s "$CACHE/$r-324.apkindex" ] || {
-            mkdir -p "$CACHE"
-            curl -sf "https://dl-cdn.alpinelinux.org/alpine/v3.24/$r/x86_64/APKINDEX.tar.gz" \
-                | tar -xzO APKINDEX > "$CACHE/$r-324.apkindex"
-        }
-        cp "$CACHE/$r-324.apkindex" "$OUT/indexes/"
-    done
     cp "$REPO"/build/usb/config/*.lua "$OUT/config/"
     cp "$REPO"/build/usb/run-install.sh "$REPO"/build/usb/README.md "$OUT/"
     echo "payload staged in $OUT:"

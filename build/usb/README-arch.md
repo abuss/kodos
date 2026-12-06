@@ -2,8 +2,9 @@
 
 Put a bootable Arch generation on a real machine. The **live host is still the
 Alpine 3.24 standard ISO**; the payload grafted at `/kodos` carries a static
-`kodos` binary, Arch sync-DB `desc` snapshots, and a standalone Arch machine
-config. Pacman is only the **build-time DB trust oracle** — it never runs on
+`kodos` binary and a standalone Arch machine config — **no index snapshots**:
+installs fetch the repo indexes LIVE from the mirror at startup. Pacman is
+only a **build-time DB sanity check** (the trust oracle) — it never runs on
 the live stick or on the installed target. The target has **no local Arch
 repo, no `kodos.apk`**: static `/usr/bin/kodos` only. (`kodos selfupdate`
 exists on Arch — see Self-update below — but a fresh media target has no git
@@ -14,15 +15,16 @@ users. No desktop.
 
 ## 1. Create the USB or ISO (dev host)
 
-Requirements: `go`, `curl`, `xorriso`, `tar`. Host `pacman` is used to sync
-and verify the Arch DB snapshots with its own keyring; as non-root, stage the
-desc files first and point staging at them:
+Requirements: `go`, `curl`, `xorriso`, `tar`. Host `pacman -Sy` runs once as
+a build-time sanity check (DB trust oracle) that the repo feed works; its
+output is verified, never shipped. As non-root, feed known desc snapshots to
+skip pacman entirely:
 
 ```sh
 # root pacman available (sudo sh ...): builds ISO + writes the whole stick
 sudo sh build/usb/mkinstall-arch-usb.sh /dev/sdX
 
-# non-root: reuse desc snapshots staged by an earlier pacman run
+# non-root: feed desc snapshots from an earlier pacman run (skips the oracle)
 ARCH_DESC_DIR=/tmp/opencode/arch sh build/usb/mkinstall-arch-usb.sh /dev/sdX
 
 # ISO alone (no device touched)
@@ -35,9 +37,11 @@ is in `config/arch-machine.lua` and must be edited separately if it differs.
 `/dev/sdX` is the WHOLE USB stick (`lsblk` to find it) — everything on it is
 erased, and the script makes you type the device name again. It:
 
-1. stages `bin/kodos`, `indexes/arch/{core,extra}.desc`,
-   `config/arch-machine.lua`, `arch-run-install.sh`, `README-arch.md`, and the
-   Alpine live-tool apks under `build/usb/arch-stage/`;
+1. stages `bin/kodos`, `config/arch-machine.lua`, `arch-run-install.sh`,
+   `README-arch.md`, and the Alpine live-tool apks under
+   `build/usb/arch-stage/` (no repo index snapshots: `kodos install` fetches
+   them LIVE from the mirror at startup; the build-time `pacman -Sy` is only a
+   sanity check that the repo feed works);
 2. builds `build/usb/iso/kodos-arch-install-<rel>.iso` with the Alpine boot
    info preserved and the payload read-only at `/kodos`;
 3. `dd`s that ISO onto the stick.
@@ -102,8 +106,9 @@ sh /root/kodos/arch-run-install.sh          # typed `yes`
 
 The dry-run prints the whole action stream (`DRY-RUN configure_repos`,
 `DRY-RUN install_packages`, ...) and writes nothing to the target. The real
-run partitions/formats/mounts the disk, locks packages against the archived
-desc snapshots, renders config and generation 0 + GRUB, then installs the
+run partitions/formats/mounts the disk, locks packages against the LIVE repo
+indexes (core.db/extra.db fetched from the mirror at startup), renders config
+and generation 0 + GRUB, then installs the
 static binary at `/usr/bin/kodos` and the secrets at
 `/etc/kodos/secrets.json`.
 
@@ -117,11 +122,13 @@ on that disk before the layout is written, and the confirmation then makes you
 type the device path instead of `yes`. Only the installers can wipe; a day-2
 `kodos apply` never carries that field.
 
-**Snapshot drift:** Arch is rolling. If the mirror no longer serves a locked
-filename, the executor retries the same filename on `archive.archlinux.org`
-and still verifies its SHA256. If the archive also fails, refresh the desc
-snapshots on a pacman host and rebuild the media. The lock is fail-closed by
-design.
+**Rolling-mirror drift:** Arch rolls. The lock comes from indexes fetched
+live at startup, so stale media is never the problem; drift only bites if the
+mirror rolls a package between the index fetch and the package download. If
+the mirror no longer serves a locked filename, the executor retries the same
+filename on `archive.archlinux.org` and still verifies its SHA256. If the
+archive also fails, just re-run the installer: it re-fetches indexes and
+re-locks against the current mirror. The lock is fail-closed by design.
 
 ## 6. First boot + checks
 
@@ -176,15 +183,16 @@ alone is not enough — see Troubleshooting.
 - `$DEV is not a block device` — same; the config must name a disk present on
   THIS machine.
 - `ERROR: blkid missing` — you did not boot the Alpine standard stick.
-- `lock_drift` / unresolved package — desc snapshots are stale; rebuild the
-  media on a pacman host and re-run.
+- `lock_drift` / unresolved package — the mirror rolled that package between
+  the live index fetch and the download; re-run the installer, it re-locks
+  against a fresh index (no media rebuild involved).
 - `fetch <name>-<version>: HTTP 404` — the mirror dropped the pinned file;
-  archive fallback is automatic. If it also fails, refresh media.
+  archive fallback is automatic. If it also fails, re-run the installer.
 - `download: context deadline exceeded` on a big package (the kernel) — the
   download outran the per-package fetch ceiling on a slow link. First choice:
-  rebuild the media with a fresh `pacman -Sy` snapshot (`ARCH_DESC_DIR` unset,
-  so pacman is the DB oracle) so the mirror serves the pinned version directly
-  and the archive fallback is not needed. For one slow run, raise the ceiling:
+  re-run the installer — the index fetch is live, so the lock pins the
+  mirror's CURRENT file and the archive fallback is not needed. For one slow
+  run, raise the ceiling:
   `KODOS_PKG_FETCH_TIMEOUT=45m sh /root/kodos/arch-run-install.sh …`.
 - `x509: certificate signed by unknown authority` on `kodos apply` — the target
   has **no on-disk CA bundle**. Arch's `ca-certificates` is a meta-package; the
