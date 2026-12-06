@@ -122,6 +122,15 @@ return {
     packages = { { repo = "base", name = "sudo" } },
 
     files = {
+        -- NanoVM field round 2026-11-16: Alpine's mkinitfs 'kms' feature
+        -- sweeps the whole GPU driver tree plus every module's firmware
+        -- blobs into the initramfs (~180MB), which NanoVM's minimal UEFI
+        -- stub refused to start. Only disk/net drivers are needed before
+        -- the root mount; the GPU comes up under openrc.
+        mkinitfs = {
+            path = "/etc/mkinitfs/mkinitfs.conf",
+            content = [[features="ata base cdrom ext4 keymap mmc nvme raid scsi usb virtio"]]
+        },
         -- Alpine has no auto_machine_id (that is an Arch-backend feature), so
         -- declare the identity here or dbus has none on first boot. {MACHINE_ID}
         -- expands at write time to the target's id: a fresh random id on the

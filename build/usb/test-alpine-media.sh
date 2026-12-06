@@ -66,6 +66,12 @@ jq -e '[.actions[] | select(.op=="write_file" and .path=="/etc/machine-id")] | l
     "$IR" >/dev/null || {
     echo "FAIL: IR has no /etc/machine-id write (Alpine has no auto_machine_id)"; exit 1;
 }
+# NanoVM field fix (2026-11-16): the mkinitfs trim must ride in the config.
+jq -e '[.actions[] | select(.op=="write_file" and .path=="/etc/mkinitfs/mkinitfs.conf"
+         and (.content | test("kms") | not))] | length > 0' \
+    "$IR" >/dev/null || {
+    echo "FAIL: IR has no kms-free /etc/mkinitfs/mkinitfs.conf write"; exit 1;
+}
 for p in /etc/kodos/config.lua /etc/kodos/alpine-machine.lua; do
     jq -e --arg p "$p" '[.actions[] | select(.op=="write_file" and .path==$p)] | length > 0' \
         "$IR" >/dev/null || {
