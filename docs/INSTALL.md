@@ -12,9 +12,10 @@ distro is declared **once**, in the config, as `repos.base.type`:
 **Both distros install with the same command set.** `kodos install` is
 distro-neutral: it wraps `apply`, and `apply`'s index/lock step branches on
 `repoType` — `arch` → pacman `desc` indexes, otherwise Alpine `APKINDEX`
-indexes (`apply.go:105-129`, `336-437`). The shipped media launchers for
-BOTH targets (Alpine `run-install.sh`, Arch `arch-run-install.sh`) call
-`kodos install --config <machine.lua> --binary …` — the Alpine script was
+indexes (`apply.go:105-129`, `336-437`). ONE media launcher is staged on
+BOTH sticks — `run-install.sh`, which detects the target from the payload's
+`config/*-machine.lua` — and calls
+`kodos install --config <machine.lua> --binary …`; the Alpine script was
 migrated off the older explicit `generate.lua → lockfile.lua → kodos exec`
 sequence on 2026-12-05.
 
@@ -88,7 +89,7 @@ cached Alpine ISO version.
 - `bin/kodos` — the static binary; the same file lands as `/usr/bin/kodos`
   on both flows (via `kodos install --binary`).
 - Alpine: `config/alpine-machine.lua` (+ `secrets.json` when shipped), `repo/x86_64/*.apk`, `run-install.sh`.
-- Arch: `config/arch-machine.lua`, `repo/x86_64/*.apk` (parted/util-linux/e2fsprogs/btrfs-progs), `arch-run-install.sh`, `arch-live-ssh.sh`.
+- Arch: `config/arch-machine.lua`, `repo/x86_64/*.apk` (parted/util-linux/e2fsprogs/btrfs-progs), `run-install.sh`, `arch-live-ssh.sh`.
 No `indexes/`: both media lock against indexes `kodos install` fetches LIVE.
 
 The `repo/x86_64/*.apk` live-tool apks (`parted`, `util-linux`, `e2fsprogs`,
@@ -118,7 +119,7 @@ ifconfig eth0 up && udhcpc -i eth0      # or: setup-alpine (defaults, "None" for
 # Alpine payload:
 D=$(find /media /run/media -maxdepth 4 -name run-install.sh | head -1)
 # Arch payload:
-D=$(find /media /run/media -maxdepth 4 -name arch-run-install.sh | head -1)
+D=$(find /media /run/media -maxdepth 4 -name run-install.sh | head -1)
 D=${D%/*}; cp -a "$D" /root/kodos
 ```
 
@@ -131,9 +132,9 @@ Arch media can bring up live SSH for remote driving:
 sh /root/kodos/arch-live-ssh.sh     # root/abuss, PermitRootLogin yes (throwaway LAN stick)
 ```
 
-`arch-run-install.sh` starts this automatically unless `SKIP_SSHD=1`. (The
-Alpine flow does not auto-start sshd; run `apk add openssh` + `sshd` by hand if
-needed.)
+`run-install.sh` starts this automatically on the Arch target unless
+`SKIP_SSHD=1`. (The Alpine flow does not auto-start sshd; run `apk add
+openssh` + `sshd` by hand if needed.)
 
 ---
 
@@ -177,7 +178,7 @@ used as an ordinary config (`kodos install --config example/eszkoz/system.lua`
 ### 4b. Arch target — standalone monolithic config
 
 `build/usb/arch-config/arch-machine.lua` is one self-contained `return { ... }`
-(no layer over the Alpine base). `arch-run-install.sh` calls the first-class
+(no layer over the Alpine base). `run-install.sh` calls the first-class
 command:
 
 ```
@@ -223,7 +224,7 @@ storage = { devices = { disk0 = {
 ```
 
 The Alpine live host needs the btrfs **kernel driver** (userspace `mkfs.btrfs`
-is not enough); `arch-run-install.sh` apks the `linux-<variant>` module package
+is not enough); `run-install.sh` apks the `linux-<variant>` module package
 matching `uname -r` if `modprobe btrfs` fails, and adds `btrfs-progs`.
 
 ### 4d. Auto vs declared: machine-id and config.lua (backend-dependent)
@@ -281,11 +282,11 @@ Supports `--dry-run --yes --force-wipe --device /dev/sdX`.
 ### Arch target
 
 ```sh
-sh /root/kodos/arch-run-install.sh --dry-run
-sh /root/kodos/arch-run-install.sh          # type `yes`; add --force-wipe for foreign tables
+sh /root/kodos/run-install.sh --dry-run
+sh /root/kodos/run-install.sh          # type `yes`; add --force-wipe for foreign tables
 ```
 
-`arch-run-install.sh` is a thin launcher (finds the payload, equips the live
+`run-install.sh` is a thin launcher (finds the payload, equips the live
 host incl. the btrfs kernel module, starts live sshd, prompts secrets) that runs
 `kodos install --config ... --binary ... --root ... "$@"`. Install command
 surface:
@@ -379,13 +380,13 @@ sh /root/kodos/run-install.sh
 ARCH_DESC_DIR=/tmp/opencode/arch sh build/usb/mkinstall-usb.sh arch /dev/sdX
 # on stick:
 ifconfig eth0 up && udhcpc -i eth0
-D=$(find /media /run/media -maxdepth 4 -name arch-run-install.sh | head -1); cp -a "${D%/*}" /root/kodos
+D=$(find /media /run/media -maxdepth 4 -name run-install.sh | head -1); cp -a "${D%/*}" /root/kodos
 sh /root/kodos/arch-live-ssh.sh
 # config: btrfs @/@home pool, disk0.device = the SATA SSD (/dev/sda),
 #         host_name odin, sshd password auth on. (Arch: machine-id + single-file
 #         config.lua can be omitted — both auto.)
-sh /root/kodos/arch-run-install.sh --dry-run
-sh /root/kodos/arch-run-install.sh          # --force-wipe if a foreign table is on the disk
+sh /root/kodos/run-install.sh --dry-run
+sh /root/kodos/run-install.sh          # --force-wipe if a foreign table is on the disk
 # reboot -> kodos status (gen 0); kodos apply now resolves /etc/kodos/config.lua
 ```
 

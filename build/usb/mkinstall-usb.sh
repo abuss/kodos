@@ -45,6 +45,7 @@ esac
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 REL=${ALPINE_REL:-3.24.4}
 CACHE=$REPO/build/usb/iso
+RUN=run-install.sh    # one launcher staged on both media
 
 # The five real differences between the two media, and nothing else.
 case $TARGET in
@@ -52,8 +53,8 @@ alpine)
     OUT=${OUT:-$REPO/build/usb/stage}
     LIVE_APKS="parted util-linux"
     CFG_DIR=$REPO/build/usb/config
-    EXTRA_FILES="$REPO/build/usb/run-install.sh"
-    DOC=README.md; RUN=run-install.sh; MACHINE=alpine-machine.lua
+    EXTRA_FILES=
+    DOC=README.md; MACHINE=alpine-machine.lua
     KISO=$CACHE/kodos-install-$REL.iso
     CONFIRM_MSG="ALL DATA ON $DEV WILL BE DESTROYED (kodos install USB, Alpine $REL)."
     ;;
@@ -61,8 +62,8 @@ arch)
     OUT=${OUT:-$REPO/build/usb/arch-stage}
     LIVE_APKS="parted util-linux e2fsprogs btrfs-progs"
     CFG_DIR=$REPO/build/usb/arch-config
-    EXTRA_FILES="$REPO/build/usb/arch-run-install.sh $REPO/build/usb/arch-live-ssh.sh"
-    DOC=README-arch.md; RUN=arch-run-install.sh; MACHINE=arch-machine.lua
+    EXTRA_FILES="$REPO/build/usb/arch-live-ssh.sh"
+    DOC=README-arch.md; MACHINE=arch-machine.lua
     KISO=$CACHE/kodos-arch-install-$REL.iso
     CONFIRM_MSG="ALL DATA ON $DEV WILL BE DESTROYED (kodos install USB, Arch x86_64)."
     ;;
@@ -162,7 +163,7 @@ stage_payload() {
     # live installer host's tools.
     cp "$CFG_DIR"/*.lua "$OUT/config/"
     # shellcheck disable=SC2086  # deliberate word-split file list
-    cp $EXTRA_FILES "$REPO/build/usb/$DOC" "$OUT/"
+    cp "$REPO/build/usb/run-install.sh" $EXTRA_FILES "$REPO/build/usb/$DOC" "$OUT/"
     [ "$TARGET" = arch ] && fetch_arch_dbs
     stage_live_apks
     echo "$TARGET payload staged in $OUT:"

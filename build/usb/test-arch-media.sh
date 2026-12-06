@@ -19,15 +19,15 @@ export TARGET_ROOT="$TDIR/arch-target"
 sh -n "$REPO/build/usb/mkinstall-usb.sh" || {
     echo "FAIL: staging script syntax"; exit 1;
 }
-sh -n "$REPO/build/usb/arch-run-install.sh" || {
+sh -n "$REPO/build/usb/run-install.sh" || {
     echo "FAIL: installer script syntax"; exit 1;
 }
 
-if grep -Fq '$TARGET_ROOT/usr' "$REPO/build/usb/arch-run-install.sh"; then
+if grep -Fq '$TARGET_ROOT/usr' "$REPO/build/usb/run-install.sh"; then
     echo "FAIL: installer must not write static kodos through activated /usr symlink"
     exit 1
 fi
-grep -Fq 'install --config "$CFG" --binary "$KODOS"' "$REPO/build/usb/arch-run-install.sh" || {
+grep -Fq 'install --config "$CFG" --binary "$KODOS"' "$REPO/build/usb/run-install.sh" || {
     echo "FAIL: installer must delegate to kodos install with the payload binary seed"
     exit 1
 }
@@ -136,12 +136,12 @@ ISO=$TDIR/kodos-arch-install-test.iso
 STAGE=$STAGE TARGET=arch \
     sh "$REPO/build/usb/mkinstall-iso.sh" "$ISO" >/dev/null
 [ -s "$ISO" ] || { echo "no Arch ISO"; exit 1; }
-xorriso -indev "$ISO" -find /kodos -maxdepth 1 2>/dev/null | grep -q arch-run-install.sh \
+xorriso -indev "$ISO" -find /kodos -maxdepth 1 2>/dev/null | grep -q run-install.sh \
     || { echo "ISO missing /kodos payload"; exit 1; }
 grep -Fq 'TARGET=${TARGET:-alpine}' "$REPO/build/usb/mkinstall-iso.sh" \
     || { echo "ISO builder target passthrough missing"; exit 1; }
 
-DRY=$("$PAYLOAD/arch-run-install.sh" --dry-run --device /dev/nbd99 2>&1)
+DRY=$("$PAYLOAD/run-install.sh" --dry-run --device /dev/nbd99 2>&1)
 printf '%s\n' "$DRY" | grep -q 'repos: arch' \
   || { echo "dry-run has no repo line"; exit 1; }
 printf '%s\n' "$DRY" | grep -q 'https://mirror.rackspace.com/archlinux' \
@@ -155,7 +155,7 @@ if printf '%s\n' "$DRY" | grep -qE 'APKINDEX|"type": "apk"|file:///'; then
 fi
 
 # --force-wipe must reach the planned stream; the default plan must never wipe.
-FORCE=$("$PAYLOAD/arch-run-install.sh" --dry-run --force-wipe --device /dev/nbd99 2>&1)
+FORCE=$("$PAYLOAD/run-install.sh" --dry-run --force-wipe --device /dev/nbd99 2>&1)
 if ! printf '%s\n' "$FORCE" | grep -q 'partition_disk(wipe)'; then
     printf '%s\n' "$FORCE" | tail -15
     echo "FAIL: --force-wipe never reaches the planned stream"; exit 1
@@ -191,14 +191,14 @@ grep -q 'kodos apply' "$REPO/build/usb/README-arch.md" \
     || { echo "Arch docs do not document supported kodos apply"; exit 1; }
 grep -q 'ca-certificates' "$REPO/build/usb/README-arch.md" \
     || { echo "Arch docs omit the ca-certificates apply prerequisite"; exit 1; }
-if grep -q 'kodos apply' "$REPO/build/usb/arch-run-install.sh"; then
+if grep -q 'kodos apply' "$REPO/build/usb/run-install.sh"; then
   echo "live installer promises day-2 kodos apply"; exit 1
 fi
 mkdir -p "$TDIR/fakebin"
 printf '#!/bin/sh\n[ "$1" = -n -o "$1" = --mountpoint ] && echo /dev/nbd99\nexit 0\n' > "$TDIR/fakebin/findmnt"
 printf '#!/bin/sh\necho nbd99\nexit 0\n' > "$TDIR/fakebin/lsblk"
 chmod +x "$TDIR/fakebin/findmnt" "$TDIR/fakebin/lsblk"
-if PATH="$TDIR/fakebin:$PATH" "$PAYLOAD/arch-run-install.sh" --dry-run --device /dev/nbd99 2>&1 | grep -q 'USB stick'; then
+if PATH="$TDIR/fakebin:$PATH" "$PAYLOAD/run-install.sh" --dry-run --device /dev/nbd99 2>&1 | grep -q 'USB stick'; then
   : # expected refusal
 else
   echo "installer did not refuse the live stick"; exit 1
