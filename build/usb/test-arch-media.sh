@@ -131,14 +131,14 @@ ARCH_DESC_DIR=$DESC_DIR STAGE_ONLY=1 OUT="$STAGE" \
     sh "$REPO/build/usb/mkinstall-usb.sh" arch \
     > "$TDIR/arch-stage-restore.log" 2>&1
 
-sh -n "$REPO/build/usb/mkinstall-arch-iso.sh"
+sh -n "$REPO/build/usb/mkinstall-iso.sh"
 ISO=$TDIR/kodos-arch-install-test.iso
 STAGE=$STAGE TARGET=arch \
     sh "$REPO/build/usb/mkinstall-iso.sh" "$ISO" >/dev/null
 [ -s "$ISO" ] || { echo "no Arch ISO"; exit 1; }
 xorriso -indev "$ISO" -find /kodos -maxdepth 1 2>/dev/null | grep -q arch-run-install.sh \
     || { echo "ISO missing /kodos payload"; exit 1; }
-grep -Fq '"${TARGET:-alpine}"' "$REPO/build/usb/mkinstall-iso.sh" \
+grep -Fq 'TARGET=${TARGET:-alpine}' "$REPO/build/usb/mkinstall-iso.sh" \
     || { echo "ISO builder target passthrough missing"; exit 1; }
 
 DRY=$("$PAYLOAD/arch-run-install.sh" --dry-run --device /dev/nbd99 2>&1)

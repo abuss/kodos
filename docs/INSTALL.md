@@ -72,7 +72,7 @@ pacman machine to skip the oracle.
 ```sh
 sudo sh build/usb/mkinstall-usb.sh arch /dev/sdX                    # root pacman available
 ARCH_DESC_DIR=/tmp/opencode/arch sh build/usb/mkinstall-usb.sh arch /dev/sdX   # no pacman host
-ARCH_DESC_DIR=/tmp/opencode/arch sh build/usb/mkinstall-arch-iso.sh            # ISO only
+ARCH_DESC_DIR=/tmp/opencode/arch TARGET=arch sh build/usb/mkinstall-iso.sh      # ISO only
 ARCH_DESC_DIR=/tmp/opencode/arch STAGE_ONLY=1 sh build/usb/mkinstall-usb.sh arch
 ```
 
