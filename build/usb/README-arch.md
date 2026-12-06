@@ -37,7 +37,7 @@ is in `config/arch-machine.lua` and must be edited separately if it differs.
 `/dev/sdX` is the WHOLE USB stick (`lsblk` to find it) — everything on it is
 erased, and the script makes you type the device name again. It:
 
-1. stages `bin/kodos`, `config/arch-machine.lua`, `arch-run-install.sh`,
+1. stages `bin/kodos`, `config/arch-machine.lua`, `run-install.sh`,
    `README-arch.md`, and the Alpine live-tool apks under
    `build/usb/arch-stage/` (no repo index snapshots: `kodos install` fetches
    them LIVE from the mirror at startup; the build-time `pacman -Sy` is only a
@@ -71,7 +71,7 @@ The ISO is isohybrid: **BIOS or UEFI**.
 
 ```sh
 ifconfig eth0 up && udhcpc -i eth0
-D=$(find /media /run/media -maxdepth 4 -name arch-run-install.sh | head -1); D=${D%/*}
+D=$(find /media /run/media -maxdepth 4 -name run-install.sh | head -1); D=${D%/*}
 cp -a "$D" /root/kodos
 ```
 
@@ -101,8 +101,8 @@ layer). Check every time:
 ## 5. Install
 
 ```sh
-sh /root/kodos/arch-run-install.sh --dry-run
-sh /root/kodos/arch-run-install.sh          # typed `yes`
+sh /root/kodos/run-install.sh --dry-run
+sh /root/kodos/run-install.sh          # typed `yes`
 ```
 
 The dry-run prints the whole action stream (`DRY-RUN configure_repos`,
@@ -194,7 +194,7 @@ alone is not enough — see Troubleshooting.
   re-run the installer — the index fetch is live, so the lock pins the
   mirror's CURRENT file and the archive fallback is not needed. For one slow
   run, raise the ceiling:
-  `KODOS_PKG_FETCH_TIMEOUT=45m sh /root/kodos/arch-run-install.sh …`.
+  `KODOS_PKG_FETCH_TIMEOUT=45m sh /root/kodos/run-install.sh …`.
 - `x509: certificate signed by unknown authority` on `kodos apply` — the target
   has **no on-disk CA bundle**. Arch's `ca-certificates` is a meta-package; the
   real bundle (`/etc/ca-certificates/extracted/tls-ca-bundle.pem`) is generated

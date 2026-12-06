@@ -1,26 +1,31 @@
 #!/bin/sh
-# build/usb/run-install.sh — Alpine target bootstrap, run ON the booted Alpine
-# live stick. The heavy lifting is INSIDE `kodos install`: confirmation, disk
-# guards, --device retarget, --force-wipe, generate->lock->exec, the
-# payload-binary seed, the config/secrets staging, sync+unmount. This launcher
-# keeps only what only the live media can do: finding the payload and equipping
-# the ALPINE LIVE HOST (parted/mkfs/lsblk via apk — host package management,
-# nothing else can do it, and it never touches the Alpine target).
+# build/usb/run-install.sh — install bootstrap, run ON the booted Alpine live
+# stick. ONE launcher for both distro targets: the target is detected from
+# the payload's config/*-machine.lua. The heavy lifting is INSIDE
+# `kodos install` (#10): confirmation, disk guards, --device retarget,
+# generate->lock->exec, the payload-binary seed, sync+unmount. This launcher
+# keeps only what only the live media can do: equipping the ALPINE LIVE HOST
+# (parted/mkfs.*/lsblk via apk — host package management, nothing else can
+# do it, and it never touches the target). The Arch target additionally
+# preps the live btrfs kernel driver and starts live sshd (SKIP_SSHD=1 opts
+# out) — both gated on the config name below.
 #
 # Find the read-only payload and copy it first:
 #   D=$(find /media /run/media -maxdepth 4 -name run-install.sh | head -1)
 #   cp -a "${D%/*}" /root/kodos
-#   vi /root/kodos/config/alpine-machine.lua   # the /dev/... disk line (lsblk)
+#   vi /root/kodos/config/*-machine.lua   # the /dev/... disk line (lsblk)
 #   sh /root/kodos/run-install.sh --dry-run
 #   sh /root/kodos/run-install.sh
 set -eu
 
 PAYLOAD=$(cd "$(dirname "$0")" && pwd)
 KODOS=$PAYLOAD/bin/kodos
-CFG=$PAYLOAD/config/alpine-machine.lua
+CFG=$(ls "$PAYLOAD"/config/*-machine.lua 2>/dev/null | head -1)
+IS_ARCH=""
+case ${CFG##*/} in arch-*) IS_ARCH=1 ;; esac
 
 [ -x "$KODOS" ] || { echo "ERROR: no $KODOS (payload copied wrong?)"; exit 1; }
-[ -f "$CFG" ] || { echo "ERROR: no $CFG"; exit 1; }
+[ -f "$CFG" ] || { echo "ERROR: no config/*-machine.lua in $PAYLOAD"; exit 1; }
 command -v blkid >/dev/null || { echo "ERROR: blkid missing (util-linux); boot the ALPINE standard stick, not some other stick"; exit 1; }
 
 DRY=""
@@ -48,14 +53,39 @@ if [ -n "$DEVQ" ]; then
     fi
 fi
 
-# live-host tools the executor's storage ops shell out to. parted rides in the
-# payload repo (offline); the rest resolve from the mirror (network is an
-# install assumption anyway). dry-run only warns: never apk on a plan.
+# live-host tools the executor's storage ops shell out to. parted rides in
+# the payload repo (offline); the rest resolve from the mirror (network is
+# an install assumption anyway). dry-run only warns: never apk on a plan.
 MISSING=""
 command -v parted    >/dev/null || MISSING="$MISSING parted"
 command -v mkfs.ext4 >/dev/null || MISSING="$MISSING e2fsprogs"
-command -v lsblk     >/dev/null || MISSING="$MISSING util-linux"
 command -v mkfs.btrfs >/dev/null || MISSING="$MISSING btrfs-progs"
+command -v lsblk     >/dev/null || MISSING="$MISSING util-linux"
+
+# userspace btrfs tools are useless without the kernel driver (Arch target
+# only: the Alpine layout is ext4). The standard ISO carries the full module
+# tree as /boot/modloop-<variant>; if boot still has no btrfs.ko, apk the
+# package matching the RUNNING kernel (variant and version both derive from
+# uname — network repos drift per Alpine point release; field round
+# 2026-12-05).
+if [ -n "$IS_ARCH" ] && ! modprobe btrfs >/dev/null 2>&1; then
+    . /etc/os-release
+    KVER=v${VERSION_ID%.*}
+    KVAR=$(uname -r | sed -nE 's/.*-(lts|virt)$/\1/p')
+    [ -n "$KVAR" ] || KVAR=lts
+    KREL=$(uname -r | sed -E 's/^([0-9.]+)-([0-9]+)-(lts|virt)$/\1-r\2/')
+    echo "installing live kernel modules: linux-$KVAR=$KREL"
+    apk add --allow-untrusted \
+        --repository "$PAYLOAD/repo" \
+        --repository "https://dl-cdn.alpinelinux.org/alpine/$KVER/main" \
+        "linux-$KVAR=$KREL" 2>/dev/null ||
+        apk add --allow-untrusted \
+            --repository "https://dl-cdn.alpinelinux.org/alpine/$KVER/main" \
+            "linux-$KVAR" || true
+    modprobe btrfs >/dev/null 2>&1 ||
+        echo "WARN: no kernel btrfs driver for $(uname -r) — btrfs mounts will fail" >&2
+fi
+
 if [ -n "$MISSING" ] && [ -z "$DRY" ]; then
     echo "installing from payload repo + mirror:$MISSING"
     apk add --allow-untrusted \
@@ -65,6 +95,17 @@ if [ -n "$MISSING" ] && [ -z "$DRY" ]; then
         $MISSING || { echo "ERROR: apk add$MISSING failed"; exit 1; }
 elif [ -n "$MISSING" ]; then
     echo "WARN: dry-run would install live tools:$MISSING" >&2
+fi
+if [ -n "$IS_ARCH" ]; then
+    modprobe btrfs >/dev/null 2>&1 ||
+        echo "WARN: kernel btrfs driver still missing (linux-virt version != $(uname -r)?)" >&2
+
+    # ---- live-host sshd: every install session remotely reachable ----
+    # (SKIP_SSHD=1 to opt out; needs LAN, which the install needs anyway.
+    # The Alpine stick starts no sshd — deliberate.)
+    if [ -z "$DRY" ] && [ -z "${SKIP_SSHD:-}" ]; then
+        sh "$PAYLOAD/arch-live-ssh.sh" || echo "WARN: live sshd setup failed; continuing on the console" >&2
+    fi
 fi
 
 # ---- secrets: shipped payload file, else prompt for root + install user ----
@@ -94,5 +135,5 @@ fi
 # ---- the install ----
 # --binary: the payload binary IS the package for the target's /usr/bin/kodos
 # (no repo package exists on day 0). Flags pass through: --dry-run --yes
-# --force-wipe --device /dev/sdX --root DIR --apk /path/to/apk-tools.
+# --force-wipe --device /dev/sdX --root DIR (--apk only applies to Alpine).
 exec "$KODOS" install --config "$CFG" --binary "$KODOS" --root "${TARGET_ROOT:-/mnt/kodos-target}" "$@"
