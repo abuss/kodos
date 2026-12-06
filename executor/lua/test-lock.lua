@@ -30,7 +30,7 @@ end
 
 -- ====== positive: layered eszkoz, generation 7 ======
 local out, ok = run("7 " .. IDX[1] .. " " .. IDX[2]
-                    .. " -- system.lua ../../example/eszkoz/layers/machine.lua ../../example/eszkoz/layers/user.lua")
+                    .. " -- ../../example/eszkoz/system.lua ../../example/eszkoz/layers/machine.lua ../../example/eszkoz/layers/user.lua")
 assert(ok, "lockfile failed:\n" .. out)
 
 assert(out:find('"generation": 7', 1, true))
@@ -65,7 +65,7 @@ assert(out:find('"linux-firmware": {', 1, true))
 
 -- ====== determinism: same index -> byte-identical lock ======
 local again = run("7 " .. IDX[1] .. " " .. IDX[2]
-                  .. " -- system.lua ../../example/eszkoz/layers/machine.lua ../../example/eszkoz/layers/user.lua")
+                  .. " -- ../../example/eszkoz/system.lua ../../example/eszkoz/layers/machine.lua ../../example/eszkoz/layers/user.lua")
 assert(out == again, "lock output is not deterministic")
 
 -- ====== negative: a name the index does not have must abort ======
@@ -75,12 +75,12 @@ f:close()
 local err, bad
 if os.getenv("KODOS_INPROCESS") == "1" then
     local ok, e = pcall(kodos_run, "lockfile.lua",
-        "0", IDX[1], IDX[2], "--", "system.lua", "_scratch_lock.lua")
+        "0", IDX[1], IDX[2], "--", "../../example/eszkoz/system.lua", "_scratch_lock.lua")
     err = ok and "" or tostring(e)
     bad = ok  -- ok=false means script aborted (expected); bad=false => assert(not bad) passes
 else
     local h = assert(io.popen((os.getenv("KODOS_LUA_CMD") or "lua") .. " lockfile.lua 0 " .. IDX[1] .. " " .. IDX[2]
-                              .. " -- system.lua _scratch_lock.lua 2>&1"))
+                              .. " -- ../../example/eszkoz/system.lua _scratch_lock.lua 2>&1"))
     err = h:read("*a")
     bad = h:close()
 end
@@ -103,7 +103,7 @@ local f_dummy = assert(io.open("_scratch_dummy.lua", "w"))
 f_dummy:write('return { packages = { { repo = "base", name = "dummy" } } }')
 f_dummy:close()
 local dout, dok = run("0 " .. vmrepo .. " " .. IDX[1] .. " " .. IDX[2]
-                      .. " -- system.lua _scratch_dummy.lua")
+                      .. " -- ../../example/eszkoz/system.lua _scratch_dummy.lua")
 os.remove("_scratch_dummy.lua")
 assert(dok, "dummy lock failed:\n" .. dout)
 assert(dout:find('"dummy": {', 1, true), "dummy not in lock output")
@@ -115,7 +115,7 @@ local f_pin = assert(io.open("_scratch_pin.lua", "w"))
 f_pin:write('return { packages = { { repo = "base", name = "dummy", version = "1.0-r0" } } }')
 f_pin:close()
 local pt, pok = run("0 " .. vmrepo .. " " .. IDX[1] .. " " .. IDX[2]
-                    .. " -- system.lua _scratch_pin.lua")
+                    .. " -- ../../example/eszkoz/system.lua _scratch_pin.lua")
 os.remove("_scratch_pin.lua")
 assert(pok, "exact-pin lock failed:\n" .. pt)
 assert(pt:find('"dummy": {', 1, true) and pt:find('"version": "1.0-r0"', 1, true),
@@ -127,12 +127,12 @@ f_badpin:close()
 local perr, pbad
 if os.getenv("KODOS_INPROCESS") == "1" then
     local ok, e = pcall(kodos_run, "lockfile.lua",
-        "0", vmrepo, IDX[1], IDX[2], "--", "system.lua", "_scratch_pin.lua")
+        "0", vmrepo, IDX[1], IDX[2], "--", "../../example/eszkoz/system.lua", "_scratch_pin.lua")
     perr = ok and "" or tostring(e)
     pbad = ok
 else
     local h = assert(io.popen((os.getenv("KODOS_LUA_CMD") or "lua") .. " lockfile.lua 0 " .. vmrepo .. " "
-                              .. IDX[1] .. " " .. IDX[2] .. " -- system.lua _scratch_pin.lua 2>&1"))
+                              .. IDX[1] .. " " .. IDX[2] .. " -- ../../example/eszkoz/system.lua _scratch_pin.lua 2>&1"))
     perr = h:read("*a")
     pbad = h:close()
 end
