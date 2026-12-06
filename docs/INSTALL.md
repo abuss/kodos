@@ -52,7 +52,8 @@ target; see build/usb/README-arch.md.)
 ## 1. Pick the target, then build its media (dev host)
 
 Both builders run from the repo root and build the `kodos` binary themselves
-(`CGO_ENABLED=0 go build ./executor`). They share the ISO builder; only the
+(`CGO_ENABLED=0 go build ./executor`). One script stages both targets,
+`mkinstall-usb.sh [alpine|arch]`, feeding one shared ISO builder; only the
 staged payload (the config) differs; neither ships index snapshots.
 
 **Alpine target:**
@@ -69,10 +70,10 @@ non-pacman dev host, point `ARCH_DESC_DIR` at known `desc` snapshots from a
 pacman machine to skip the oracle.
 
 ```sh
-sudo sh build/usb/mkinstall-arch-usb.sh /dev/sdX                    # root pacman available
-ARCH_DESC_DIR=/tmp/opencode/arch sh build/usb/mkinstall-arch-usb.sh /dev/sdX   # no pacman host
+sudo sh build/usb/mkinstall-usb.sh arch /dev/sdX                    # root pacman available
+ARCH_DESC_DIR=/tmp/opencode/arch sh build/usb/mkinstall-usb.sh arch /dev/sdX   # no pacman host
 ARCH_DESC_DIR=/tmp/opencode/arch sh build/usb/mkinstall-arch-iso.sh            # ISO only
-ARCH_DESC_DIR=/tmp/opencode/arch STAGE_ONLY=1 sh build/usb/mkinstall-arch-usb.sh
+ARCH_DESC_DIR=/tmp/opencode/arch STAGE_ONLY=1 sh build/usb/mkinstall-usb.sh arch
 ```
 
 `/dev/sdX` is the **whole** USB stick (`lsblk`) — erased, and the script makes
@@ -375,7 +376,7 @@ sh /root/kodos/run-install.sh
 
 **Arch target (odin, btrfs):**
 ```sh
-ARCH_DESC_DIR=/tmp/opencode/arch sh build/usb/mkinstall-arch-usb.sh /dev/sdX
+ARCH_DESC_DIR=/tmp/opencode/arch sh build/usb/mkinstall-usb.sh arch /dev/sdX
 # on stick:
 ifconfig eth0 up && udhcpc -i eth0
 D=$(find /media /run/media -maxdepth 4 -name arch-run-install.sh | head -1); cp -a "${D%/*}" /root/kodos

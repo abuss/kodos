@@ -16,7 +16,7 @@ mkdir -p "$TDIR"
 # live-stick install runs as root, where the /mnt default is correct).
 export TARGET_ROOT="$TDIR/arch-target"
 
-sh -n "$REPO/build/usb/mkinstall-arch-usb.sh" || {
+sh -n "$REPO/build/usb/mkinstall-usb.sh" || {
     echo "FAIL: staging script syntax"; exit 1;
 }
 sh -n "$REPO/build/usb/arch-run-install.sh" || {
@@ -33,7 +33,7 @@ grep -Fq 'install --config "$CFG" --binary "$KODOS"' "$REPO/build/usb/arch-run-i
 }
 
 if ARCH_DESC_DIR= PACMAN_BIN=/nonexistent STAGE_ONLY=1 OUT="$STAGE" \
-        sh "$REPO/build/usb/mkinstall-arch-usb.sh" \
+        sh "$REPO/build/usb/mkinstall-usb.sh" arch \
         > "$TDIR/arch-stage-no-pacman.log" 2>&1; then
     echo "FAIL: missing pacman was accepted"; exit 1
 fi
@@ -42,7 +42,7 @@ grep -qi pacman "$TDIR/arch-stage-no-pacman.log" || {
 }
 
 ARCH_DESC_DIR=$DESC_DIR STAGE_ONLY=1 OUT="$STAGE" \
-    sh "$REPO/build/usb/mkinstall-arch-usb.sh" \
+    sh "$REPO/build/usb/mkinstall-usb.sh" arch \
     > "$TDIR/arch-stage.log" 2>&1
 
 for f in bin/kodos config/arch-machine.lua repo/x86_64/APKINDEX.tar.gz; do
@@ -109,7 +109,7 @@ EOF
 chmod +x "$TDIR/fake-pacman.sh"
 
 if ARCH_DESC_DIR= PACMAN_BIN="$TDIR/fake-pacman.sh" STAGE_ONLY=1 OUT="$STAGE" \
-        sh "$REPO/build/usb/mkinstall-arch-usb.sh" \
+        sh "$REPO/build/usb/mkinstall-usb.sh" arch \
         > "$TDIR/arch-stage-empty-db.log" 2>&1; then
     echo "FAIL: empty sync DB was accepted"; exit 1
 fi
@@ -118,7 +118,7 @@ grep -qi 'desc' "$TDIR/arch-stage-empty-db.log" || {
 }
 
 if PACMAN_FAIL=1 ARCH_DESC_DIR= PACMAN_BIN="$TDIR/fake-pacman.sh" \
-        STAGE_ONLY=1 OUT="$STAGE" sh "$REPO/build/usb/mkinstall-arch-usb.sh" \
+        STAGE_ONLY=1 OUT="$STAGE" sh "$REPO/build/usb/mkinstall-usb.sh" arch \
         > "$TDIR/arch-stage-pacman-fail.log" 2>&1; then
     echo "FAIL: failed pacman -Sy was accepted"; exit 1
 fi
@@ -128,18 +128,18 @@ grep -qi 'pacman -Sy failed' "$TDIR/arch-stage-pacman-fail.log" || {
 
 # Restore a real staged payload for the later tasks.
 ARCH_DESC_DIR=$DESC_DIR STAGE_ONLY=1 OUT="$STAGE" \
-    sh "$REPO/build/usb/mkinstall-arch-usb.sh" \
+    sh "$REPO/build/usb/mkinstall-usb.sh" arch \
     > "$TDIR/arch-stage-restore.log" 2>&1
 
 sh -n "$REPO/build/usb/mkinstall-arch-iso.sh"
 ISO=$TDIR/kodos-arch-install-test.iso
-STAGE=$STAGE STAGE_SCRIPT="$REPO/build/usb/mkinstall-arch-usb.sh" \
+STAGE=$STAGE TARGET=arch \
     sh "$REPO/build/usb/mkinstall-iso.sh" "$ISO" >/dev/null
 [ -s "$ISO" ] || { echo "no Arch ISO"; exit 1; }
 xorriso -indev "$ISO" -find /kodos -maxdepth 1 2>/dev/null | grep -q arch-run-install.sh \
     || { echo "ISO missing /kodos payload"; exit 1; }
-grep -Fq 'STAGE_SCRIPT:-$REPO/build/usb/mkinstall-usb.sh' "$REPO/build/usb/mkinstall-iso.sh" \
-    || { echo "ISO builder default override missing"; exit 1; }
+grep -Fq '"${TARGET:-alpine}"' "$REPO/build/usb/mkinstall-iso.sh" \
+    || { echo "ISO builder target passthrough missing"; exit 1; }
 
 DRY=$("$PAYLOAD/arch-run-install.sh" --dry-run --device /dev/nbd99 2>&1)
 printf '%s\n' "$DRY" | grep -q 'repos: arch' \

@@ -2,8 +2,7 @@
 # build/usb/mkinstall-usb.sh — build the bare-metal kodos install USB (both distros).
 #
 #   sh build/usb/mkinstall-usb.sh /dev/sdX            # Alpine target, whole stick
-#   sh build/usb/mkinstall-usb.sh arch /dev/sdX       # Arch target (or use the
-#                                                     # mkinstall-arch-usb.sh wrapper)
+#   sh build/usb/mkinstall-usb.sh arch /dev/sdX       # Arch target
 #   STAGE_ONLY=1 sh build/usb/mkinstall-usb.sh [arch] # stage payload dir only (testing)
 #
 # Payload staged under build/usb/stage (arch: build/usb/arch-stage; OUT=...

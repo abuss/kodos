@@ -22,10 +22,10 @@ skip pacman entirely:
 
 ```sh
 # root pacman available (sudo sh ...): builds ISO + writes the whole stick
-sudo sh build/usb/mkinstall-arch-usb.sh /dev/sdX
+sudo sh build/usb/mkinstall-usb.sh arch /dev/sdX
 
 # non-root: feed desc snapshots from an earlier pacman run (skips the oracle)
-ARCH_DESC_DIR=/tmp/opencode/arch sh build/usb/mkinstall-arch-usb.sh /dev/sdX
+ARCH_DESC_DIR=/tmp/opencode/arch sh build/usb/mkinstall-usb.sh arch /dev/sdX
 
 # ISO alone (no device touched)
 ARCH_DESC_DIR=/tmp/opencode/arch sh build/usb/mkinstall-arch-iso.sh
@@ -49,12 +49,13 @@ erased, and the script makes you type the device name again. It:
 Inspect the payload without touching a device:
 
 ```sh
-ARCH_DESC_DIR=/tmp/opencode/arch STAGE_ONLY=1 sh build/usb/mkinstall-arch-usb.sh
+ARCH_DESC_DIR=/tmp/opencode/arch STAGE_ONLY=1 sh build/usb/mkinstall-usb.sh arch
 ```
 
-The Alpine media path (`mkinstall-usb.sh`, `mkinstall-iso.sh`, `run-install.sh`,
-`build/usb/config/`) is unchanged. The shared ISO builder only gained a
-`STAGE_SCRIPT` env override with the Alpine script as its default.
+Both distro targets live in ONE script: `mkinstall-usb.sh [alpine|arch]`
+(Alpine is the default), and `mkinstall-iso.sh` passes the target through the
+same `TARGET` env. The Alpine-side files (`run-install.sh`,
+`build/usb/config/`) are unchanged.
 
 ## 2. Boot the target from the stick
 
