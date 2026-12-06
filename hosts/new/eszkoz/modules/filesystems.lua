@@ -1,8 +1,8 @@
 -- Partitions for eszkoz — shared by both variants.
--- The old config named the disk (disk.disk_definition("/dev/nvme0n1", "34GB"));
--- layout mirrors example/eszkoz/modules/filesystems.lua.
--- ext4 everywhere: the generation store (/kod) uses package dedup +
--- symlinks, so nothing here needs btrfs.
+-- The old config named the disk (disk.disk_definition("/dev/nvme0n1", "34GB")).
+-- BTRFS: one data partition, @ mounted at "/", @home mounted at /home
+-- (subvolumes are created by the format op; default_subvol = @).
+-- btrfs-progs is NOT a backend baseline: it is added in the entry files.
 -- ponytail: placeholder sizes, confirm with lsblk before any real install.
 local devices = {
     disk0 = {
@@ -12,12 +12,15 @@ local devices = {
         partitions = {
             { name = "boot", size = "512MB", type = "esp",
               filesystem = "vfat", mountpoint = "/boot", check = false },
-            { name = "root", size = "64GB", type = "linux",
-              filesystem = "ext4", mountpoint = "/", options = "noatime" },
-            { name = "home", size = "100%", type = "linux",
-              filesystem = "ext4", mountpoint = "/home", options = "noatime" },
             { name = "swap", size = "34GB", type = "linux-swap",
               filesystem = "swap" }, -- for hibernation
+            { name = "root", size = "100%", type = "linux",
+              filesystem = "btrfs", mountpoint = "/",
+              subvol = "@", options = "compress=zstd",
+              subvolumes = {
+                  { name = "@home", mountpoint = "/home",
+                    options = "compress=zstd" },
+              } },
         },
     },
 }

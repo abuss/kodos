@@ -69,7 +69,8 @@ local eszkoz = {
         require("packages.all-packages").all,
         -- Alpine side of the split names (Arch side lives in arch.lua):
         base("uxplay", -- old aur:uxplay — packaged natively on Alpine
-             "font-nerd-fonts-symbols", "nerd-fonts")), -- old nerd font pkgs
+             "font-nerd-fonts-symbols", "nerd-fonts",
+             "btrfs-progs")), -- filesystems.lua is btrfs; not a baseline pkg
 }
 
 return eszkoz

@@ -76,7 +76,7 @@ local eszkoz = {
         require("packages.all-packages").all,
         -- Arch side of the split names (Alpine side lives in alpine.lua):
         base("ghostty", "duf", "glow", "tldr", "pyright", "python-lsp-server",
-             "nvtop", "harper",
+             "nvtop", "harper", "btrfs-progs", -- filesystems.lua: not baseline
              "ggml-vulkan", "vulkan-radeon", "ollama-vulkan", -- old AI stack
              "vivaldi", "vivaldi-ffmpeg-codecs",
              "ttf-nerd-fonts-symbols", "ttf-firacode-nerd",

@@ -47,6 +47,12 @@ if grep -q 'install_aur' "$D/eszkoz-alpine-ir.json"; then
 grep -q '"op": "configure_flatpak_remote"' "$D/eszkoz-alpine-ir.json" \
     && grep -q '"op": "configure_flatpak_remote"' "$D/eszkoz-arch-ir.json" \
     || { echo "FAIL  flatpak remote missing"; fails=$((fails+1)); }
+# btrfs layout: both IRs must format btrfs with @ (default) + @home subvols
+for ir in "$D/eszkoz-alpine-ir.json" "$D/eszkoz-arch-ir.json"; do
+    grep -q '"filesystem": "btrfs"' "$ir" && grep -q '"default_subvol": "@"' "$ir" \
+        && grep -q 'subvol=/@home' "$ir" \
+        || { echo "FAIL  $ir: btrfs @/@home layout not in plan"; fails=$((fails+1)); }
+done
 
 # End-to-end dry runs (resolution + lock, like the media tests).
 step "dry-run alpine" sh -c \
