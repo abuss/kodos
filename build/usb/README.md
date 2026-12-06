@@ -3,7 +3,7 @@
 How to put kodos on a real machine: build a stick on a dev host, boot the
 target from it, run the installer. The stick is the kodos **install ISO**
 (an Alpine 3.24 live system re-mastered with xorriso, with the payload —
-the static `kodos` binary, index snapshots, a local repo of live-installer
+the static `kodos` binary, a local repo of live-installer
 tools, and the machine config you edit — grafted read-only at `/kodos`) `dd`'d
 onto the whole stick. Package installs download from the Alpine mirror —
 **the target needs Ethernet during the install** (Wi-Fi can only be
@@ -17,7 +17,8 @@ host.
 
 Requirements: `go`, `curl`, `xorriso`; util-linux is not needed on the host.
 The Alpine ISO (~350MB) and the 3.24 index snapshots download once and cache
-under `build/usb/iso/`.
+under `build/usb/iso/` (build-time only: pinning the live-tool apks; they are
+not shipped on the stick).
 
 ```sh
 sh build/usb/mkinstall-usb.sh /dev/sdX
@@ -26,7 +27,7 @@ sh build/usb/mkinstall-usb.sh /dev/sdX
 `/dev/sdX` is the WHOLE USB stick (`lsblk` to find it) — everything on it is
 erased, and the script makes you type the device name again to confirm. It:
 
-1. stages the payload (`kodos` static binary + index snapshots + a local
+1. stages the payload (`kodos` static binary + a local
    repo with live-installer tools + `build/usb/config/` + `run-install.sh`),
 2. builds `build/usb/iso/kodos-install-<rel>.iso` (Alpine standard ISO
    re-mastered with xorriso: original isohybrid BIOS/EFI boot info
@@ -123,8 +124,8 @@ sh /root/kodos/run-install.sh             # typed `yes`, then it installs
 
 `run-install.sh` is a thin launcher for the first-class `kodos install`
 command: it generates the action stream, version-locks it against the
-LIVE mirror indexes (the snapshots shipped on the media are only a
-cache/fallback), then executes: partition → format →
+LIVE mirror indexes (the media ships no index snapshots at all), then
+executes: partition → format →
 mount → install the base system from the mirror (the alpine-base closure
 plus `sudo`; this media config is minimal — the full desktop profile is the
 repo's `example/eszkoz/` tree) → render config → generation 0 + grub →
@@ -200,8 +201,8 @@ means the mkinitfs trim above did not land — see that bullet).
   /$f /mnt/x/$f; done`, then `chroot /mnt/x kodos rollback`.
 - `ERROR: lock_drift: X resolves to A but metadata pins B`: the executor
   is fail-closed by design — `kodos install` fetches the repo indexes
-  LIVE from the mirror at startup, so the frozen snapshots on the media
-  never cause this; it only fires if the mirror rolled a package between
+  LIVE from the mirror at startup (the media ships no index snapshots), so
+  it only fires if the mirror rolled a package between
   the index fetch and the fetch of the package itself. Re-run the
   installer; it re-locks against a fresh index.
 - A boot dies in grub with `start_image() ... LOAD_ERROR`: the initramfs is

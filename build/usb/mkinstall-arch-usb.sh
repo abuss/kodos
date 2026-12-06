@@ -5,9 +5,10 @@
 #   sh build/usb/mkinstall-arch-usb.sh /dev/sdX       # whole stick, ERASED
 #
 # The booted live host is still the Alpine 3.24 standard ISO; the payload
-# grafted at /kodos carries the static kodos binary, Arch sync-DB desc
-# snapshots, and a standalone Arch machine config. Host pacman is the DB
-# trust oracle; it never runs on the live host or install path.
+# grafted at /kodos carries the static kodos binary and a standalone Arch
+# machine config. NO index snapshots ship: kodos install/apply fetches every
+# repo index LIVE from the mirror at startup. Host pacman -Sy runs here only
+# as a build-time sanity check that the repo feed works (DB trust oracle).
 set -eu
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -28,17 +29,17 @@ DBROOT=${DBROOT:-$OUT/arch-media-work}
 DBPATH=$DBROOT/db
 PACMAN_CACHE=$DBROOT/cache
 
-# ponytail: build-time snapshot only; rebuild media or restage desc files on a
-# pacman host when the rolling mirror moves. No runtime oracle on Alpine live.
+# Build-time DB sanity check only (the output is verified, never staged):
+# installs lock against live indexes fetched by kodos itself, so stale media
+# never blocks an install. ARCH_DESC_DIR lets a non-root host skip pacman.
 fetch_arch_dbs() {
-    mkdir -p "$OUT/indexes/arch"
+    VERIFY=$DBROOT/verify
     if [ -n "$ARCH_DESC_DIR" ]; then
         for r in core extra; do
             [ -s "$ARCH_DESC_DIR/$r.desc" ] || {
                 echo "ERROR: $ARCH_DESC_DIR/$r.desc missing or empty" >&2
                 exit 1
             }
-            cp "$ARCH_DESC_DIR/$r.desc" "$OUT/indexes/arch/$r.desc"
         done
         return
     fi
@@ -47,7 +48,7 @@ fetch_arch_dbs() {
         exit 1
     }
     rm -rf "$DBROOT"
-    mkdir -p "$DBPATH" "$PACMAN_CACHE" "$OUT/indexes/arch"
+    mkdir -p "$DBPATH" "$PACMAN_CACHE" "$VERIFY"
     cat > "$DBROOT/pacman.conf" <<EOF
 [options]
 DBPath = $DBPATH/
@@ -68,8 +69,8 @@ EOF
     for r in core extra; do
         dbf=$DBPATH/sync/$r.db
         [ -e "$dbf" ] || { echo "ERROR: pacman did not produce $r sync DB" >&2; exit 1; }
-        tar -xzOf "$dbf" --wildcards '*/desc' > "$OUT/indexes/arch/$r.desc" 2>/dev/null || true
-        [ -s "$OUT/indexes/arch/$r.desc" ] || {
+        tar -xzOf "$dbf" --wildcards '*/desc' > "$VERIFY/$r.desc" 2>/dev/null || true
+        [ -s "$VERIFY/$r.desc" ] || {
             echo "ERROR: $r desc snapshot empty or missing from $dbf" >&2
             exit 1
         }
@@ -97,7 +98,7 @@ stage_live_apks() {
 
 stage_payload() {
     rm -rf "$OUT"
-    mkdir -p "$OUT/bin" "$OUT/indexes/arch" "$OUT/config"
+    mkdir -p "$OUT/bin" "$OUT/config"
     (cd "$REPO/executor" && CGO_ENABLED=0 go build -o "$OUT/bin/kodos" .)
     cp "$REPO"/build/usb/arch-config/*.lua "$OUT/config/"
     cp "$REPO"/build/usb/arch-run-install.sh "$REPO"/build/usb/arch-live-ssh.sh \
