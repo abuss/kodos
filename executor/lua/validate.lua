@@ -206,6 +206,14 @@ M.schema = {
                 packages = { optional = tagged_list },
                 config = { optional = "any" },   -- free-form per-writer
                 dotfiles = { optional = "any" },
+                -- home-layer files seed (consumed by userconf): $HOME-relative
+                -- paths only; the guards run below via validateUser
+                files = { optional = { dict_of = { record = {
+                    path = "string",
+                    content = { optional = "string" },
+                    src = { optional = "string" },
+                    mode = { optional = "string" },
+                } } } },
                 services = { optional = { dict_of = { record = {
                     enable = "bool",
                     packages = { optional = tagged_list },
@@ -343,6 +351,15 @@ function M.validate(conf)
         walk_tagged((u.environment or {}).packages or {}, "$.users." .. uname .. ".environment.packages")
         for sname, s in pairs((u.environment or {}).services or {}) do
             walk_tagged((s.packages or {}), "$.users." .. uname .. ".environment.services." .. sname .. ".packages")
+        end
+        -- home-layer file seeds carry the user-config guards ($HOME-relative,
+        -- no escape, reserved paths, content XOR src): reuse validateUser and
+        -- re-root its error paths at the user entry
+        local ufiles = (u.environment or {}).files
+        if ufiles then
+            for _, e in ipairs(M.validateUser({ files = ufiles })) do
+                errs[#errs + 1] = "$.users." .. uname .. ".environment." .. e:sub(3)
+            end
         end
     end
     for sname, s in pairs(conf.services or {}) do
