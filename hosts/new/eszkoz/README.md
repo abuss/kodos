@@ -19,7 +19,7 @@ Verify: `sh test-hosts.sh` (schema + real distro indexes + IR pins +
 full `kodos install --dry-run` on both).
 
 Dropped from the old declaration (no current equivalent, noted at each
-site): ssh authorized keys, dconf settings (gnome.lua), WhiteSur theme
+site): dconf settings (gnome.lua), WhiteSur theme
 builders, memtest boot entry, cifs/nfs automounts, ipv6=false,
 LC_* locale trims, system-level AUR (AUR apps moved to user-level),
 desktop exclude_packages.

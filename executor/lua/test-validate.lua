@@ -166,6 +166,21 @@ return { files = {
 assert(has("$.files.both: must set exactly one of content or src"), "content+src not rejected")
 assert(has("$.files.none: must set exactly one of content or src"), "missing content and src not rejected")
 
+-- environment.files: the system home layer seeds the user profile (the seed
+-- userconf.lua consumes); paths carry the user-config guards, not absolute
+has = scratch_layer("_scratch_v10c.lua", [[
+return { users = { abuss = { environment = { files = {
+    good = { path = ".ssh/authorized_keys", content = "x" },
+    bad = { path = "/absolute/escape", content = "x" },
+    up = { path = "a/../out", content = "x" },
+} } } } }
+]])
+assert(not has("$.users.abuss.environment.files.good"), "valid environment.files seed rejected")
+assert(has("$.users.abuss.environment.files.bad.path: must stay inside $HOME"),
+       "absolute environment.files path not rejected")
+assert(has("$.users.abuss.environment.files.up.path: must stay inside $HOME"),
+       "escaping environment.files path not rejected")
+
 -- Test: locale.extra as optional list
 has = scratch_layer("_scratch_v11.lua", [[
 return {

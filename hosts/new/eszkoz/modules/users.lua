@@ -2,9 +2,9 @@
 -- Ported from hosts/old/eszkoz/configuration.lua users{}.
 -- DICT keyed by username; abuss's `environment` (home.lua) is attached in the
 -- entries. No password hashes: the old config carried one, secrets never
--- belong in the config file (injected by the executor).
--- The old openssh_authorized keys block has no current equivalent (the schema
--- has no authorized-keys field); keys are managed outside kodos for now.
+-- belong in the config file (injected by the executor). The old
+-- openssh_authorized keys block lands in home.lua's files (authorized_keys
+-- seed; a public key is config data, not a secret).
 local users = {
     root = {
         name = "Root account",
