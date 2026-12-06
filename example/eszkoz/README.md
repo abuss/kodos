@@ -1,6 +1,6 @@
 # eszkoz — declarative system config (example), distro-neutral
 
-Proposed declarative config for the machine *eszkoz*, kodos-alpine dialect:
+Declarative config for the example machine *eszkoz*, kodos dialect:
 Lua describes the system and generates commands; execution is the compiled
 executor's job. **The config is distro-neutral** — the distro is declared
 once (`repos.base.type = "apk"`) and everything distro-specific lives in
@@ -12,25 +12,26 @@ backend registry. Portability verdict + next steps: [PORTABILITY.md](PORTABILITY
 | Form | Files |
 |---|---|
 | Monolithic | `configuration.lua` (single file; helper globals provided by kodos) |
-| Modular | `system.lua` + `home.lua` + `modules/` + `packages/` + `kodos.lua` |
+| Modular | `system.lua` + `home.lua` + `modules/` + `packages/` (the `base()`/`aur()`/`flatpak()`/`extend()` prelude helpers are embedded in the binary) |
 | Backend | `backends/alpine.lua` (picked by `repos.base.type`) |
 
-    lua test-equivalence.lua                              # PASS: forms identical
-    lua test-merge.lua                                    # PASS: layer semantics
-    lua test-validate.lua                                 # PASS: schema catches typos
-    lua test-generate.lua                                 # PASS: IR contract
-    lua test-lock.lua                                     # PASS: version lock (needs apkindex, see file header)
-    lua check-packages.lua main.pkgs community.pkgs       # PASS: all names resolve
+    cd executor/lua && ../kodos-exec suitetest   # PASS: equivalence, merge,
+                                                 # validate, generate, lock suites
 
-`check-packages.lua` walks the config, resolves each canonical package name
-through the backend map (string=rewrite, false=drop-with-warning, absent=
-identity), and verifies every resulting name — plus all backend-supplied
-packages — against real Alpine v3.24 APKINDEX lists. One or more config
-files after the indexes are merged as layers first, so layered configs are
-validated too:
+`check-packages.lua` (in this directory) walks a config, resolves each
+canonical package name through the backend map (string=rewrite,
+false=drop-with-warning, absent=identity), and verifies every resulting
+name — plus all backend-supplied packages — against real repo index lists.
+Run `sh tools/drift.sh` once to fetch the cached indexes it consumes. One
+or more config files after the indexes are merged as layers first, so
+layered configs are validated too:
 
-    lua check-packages.lua main.pkgs community.pkgs \
-        system.lua layers/machine.lua layers/user.lua
+    cd executor/lua
+    lua ../../example/eszkoz/check-packages.lua \
+        /tmp/opencode/main-324.pkgs /tmp/opencode/community-324.pkgs \
+        ../../example/eszkoz/system.lua \
+        ../../example/eszkoz/layers/machine.lua \
+        ../../example/eszkoz/layers/user.lua
 
 ## Trust model (config is code, and that is deliberate)
 
@@ -45,8 +46,10 @@ boundaries that make this safe to build on:
   not source.
 - A Lua `_ENV` sandbox was rejected as fake security (`require("os")`
   escapes it); revisit only if configs ever come from untrusted sources.
-  The dotfiles `repo_url` clone is the one untrusted input and lives
-  outside the system-generation path (user space).
+  Rendering the structured `environment.config` blocks (git/zsh/ssh →
+  dotfiles) is unimplemented (issue #47); the `files` farm of plain
+  path/content entries is the one that works today (user level:
+  `kodos user apply`).
 
 ## Layering + generation (implemented)
 
@@ -57,9 +60,12 @@ wins). Identity-carrying sections (`services`, `users`) are dicts keyed by
 name, so layers merge them natively. `layers/machine.lua` and
 `layers/user.lua` demo the semantics; `generate.lua` turns merged config +
 backend into the IR action stream (JSON, contract in [IR.md](IR.md)) that
-the compiled executor will consume:
+the compiled executor consumes:
 
-    lua generate.lua system.lua layers/machine.lua layers/user.lua > actions.json
+    cd executor/lua
+    lua generate.lua ../../example/eszkoz/system.lua \
+        ../../example/eszkoz/layers/machine.lua \
+        ../../example/eszkoz/layers/user.lua > actions.json
 
 `lockfile.lua` pins the same install set to exact versions + checksums
 from real index snapshots and emits `generation-N.json` (contract +
@@ -101,9 +107,12 @@ recipe in [IR.md](IR.md)); the executor must install exactly those.
   a literal psk string is a schema error — raw secrets are inexpressible
   in config and never reach the IR. Executor renders NetworkManager
   keyfiles (identical format on all 3 families). Static IPs TODO.
-- **Boot/storage**: grub EFI; ext4 only — generations use the
+- **Boot/storage**: grub EFI (systemd-boot on the Arch hosts); ext4 and
+  btrfs (plus vfat/swap) — btrfs subvolumes via `subvol`/`subvolumes`/
+  `default_subvol`, and the real hosts (`hosts/new/eszkoz`) run `@` at `/`
+  and `@home` at `/home` on one btrfs partition. Generations use the
   generation-apks store model (`/kod/store`, symlinked generations,
-  etc/etc_default/etc_store), so no filesystem feature is required.
+  etc/etc_default/etc_store), so no filesystem feature is *required*.
 - **Locale**: musl limits locale support (backend concern), kept minimal.
 - **Secrets**: raw values are inexpressible in config. Only references:
   connection `psk = { secret = "dotted.key" }`, user passwords by field

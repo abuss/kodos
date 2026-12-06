@@ -41,8 +41,10 @@ rendered, GRUB written. `/etc` is live and mutable. After install the machine
 self-manages: edit the config, `kodos apply` builds + activates generation N,
 `kodos rollback` flips back. `/root` and `/home` are persistent directories,
 not per-generation copies. There is no `kodos.apk`/`kodos` package and **no
-self-update**: `kodos` is a static `/usr/bin/kodos` carried into every
-generation; replace it from fresh media to upgrade the manager itself.
+self-update on Alpine**: `kodos` is a static `/usr/bin/kodos` carried into every
+generation; replace it from fresh media to upgrade the manager itself. (Arch
+targets additionally support `kodos selfupdate` — rebuild from git on the
+target; see build/usb/README-arch.md.)
 
 ---
 
@@ -195,8 +197,9 @@ storage = { devices = { disk0 = {
 }}}
 ```
 
-(`100%` = remaining; fixed sizes after it are deducted. Alpine base placeholders
-total ~99GB, so the Alpine target disk must be ≥ ~100GB unless you adjust them.)
+(`100%` = remaining; fixed sizes after it are deducted. The Alpine base profile
+fixed parts are 512MB + 32GB + 8GB ≈ 41GB, so the Alpine target disk must be
+≥ ~42GB unless you adjust them.)
 
 **btrfs pool (odin):** one pool, `@` (root; `/kod` lives inside) + `@home`, no
 fixed root-vs-home wall. `root` is `100%` and **last** so the pool takes the
@@ -257,15 +260,19 @@ sh /root/kodos/run-install.sh --dry-run     # prints the plan, writes nothing
 sh /root/kodos/run-install.sh               # type `yes`, then install
 ```
 
-`run-install.sh` equips the live host (parted/mkfs.ext4/mkfs.btrfs/lsblk),
-**refreshes the apk indexes from the mirror** (so a stale media snapshot doesn't
-trip the fail-closed `lock_drift` guard), then runs the
-generate→lockfile→exec sequence, and installs the static binary into gen 0.
+`run-install.sh` is a thin launcher: it finds/copies the payload, equips the
+Alpine LIVE HOST (parted/mkfs/lsblk/btrfs-progs via apk — host tools only,
+never the target), prompts for passwords into `config/secrets.json`, then
+`exec`s the first-class `kodos install --config <payload config> --binary
+<payload kodos>`. The index fetch, generate→lock→exec sequence, disk guards,
+confirmation and binary seeding all happen INSIDE `kodos install` (it fetches
+the apk indexes LIVE from the mirror; media snapshots are a cache).
 Supports `--dry-run --yes --force-wipe --device /dev/sdX`.
 
-> `kodos install` works for Alpine too (`kodos install --config <alpine.lua>
-> --binary <payload kodos>`): it drives the apk backend through `apply`. The
-> `run-install.sh` sequence is just the older script that predates that command.
+> The same `kodos install` command works directly on any Alpine host:
+> `kodos install --config <alpine.lua> --binary <kodos>` drives the apk
+> backend through `apply`. `run-install.sh` only adds what booted media
+> must do itself (payload copy, live-host packages, password prompt).
 
 ### Arch target
 
