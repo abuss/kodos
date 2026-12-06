@@ -21,7 +21,7 @@ local users = {
         supplementary_groups = { "wheel", "audio", "video", "input",
             "lp", "docker", "kvm" },
         home_directory = "/home/abuss",
-        shell = "/usr/bin/zsh", -- the old config's shell; zsh ships in home.lua
+        shell = "/usr/bin/zsh", -- the old config's shell; zsh ships in system packages
         create_home = true,
     },
 }

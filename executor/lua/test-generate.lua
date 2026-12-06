@@ -56,7 +56,11 @@ assert(pos(out, '"timeout": 3') > 0, "machine layer timeout override")
 assert(pos(out, '"shell": "/bin/bash"') > 0, "machine layer shell override")
 assert(not out:find("/usr/bin/zsh", 1, true), "the retired zsh default must"
        .. " never reach the IR")
-assert(pos(out, '"bat"') and pos(out, '"dust"'), "user layer packages")
+-- user-environment packages (layers/user.lua lands them in
+-- users.abuss.environment) are the user store's material: NOT in the system IR
+assert(not out:find('"bat"', 1, true),
+       "user-layer environment package must stay out of the system IR")
+assert(pos(out, '"dust"') > 0, "system package (cli_tools dust) stays in the IR")
 assert(pos(out, '"tlp"') and pos(out, '"unit": "tlp"'),
        "layer-introduced escape-hatch service enabled")
 assert(pos(out, '"quiet"'), "machine layer kernel argument appended")
@@ -151,6 +155,35 @@ assert(fp:find('"user": "abuss"', s2), "per-user scope carries the login")
 assert(not fp:sub(1, pos(fp, '"op": "install_packages"')):find("gimp", 1, true),
        "app ids must never enter the distro install set")
 os.remove("_scratch_flatpak.lua")
+
+-- ====== user environments are NOT system closure (#): packages declared
+-- in users.*.environment belong to kodos user apply's own store; the system
+-- install set carries only what the config states outside users (the login
+-- shell's package must therefore be listed in system packages). ======
+local f_ue = assert(io.open("_scratch_userenv.lua", "w"))
+f_ue:write([[
+return {
+    repos = { base = { type = "apk",
+        mirror = "https://dl-cdn.alpinelinux.org/alpine/v3.24" } },
+    boot = { bootloader = { type = "grub", efi = true, timeout = 5 } },
+    system = { host_name = "ue", timezone = "UTC",
+               locale = { default = "C.UTF-8" } },
+    generations = { storage = "store", root = "/kod", keep = 5 },
+    storage = { devices = { disk0 = { device = "/dev/nbd0", type = "gpt",
+        efi = true, partitions = { { name = "root", size = "100%",
+        type = "linux", filesystem = "ext4", mountpoint = "/" } } } } },
+    users = { abuss = { name = "U E", group = "users", shell = "/usr/bin/zsh",
+        environment = { packages = {
+            { repo = "base", name = "zzz-user-only" } } } } },
+    packages = { { repo = "base", name = "zzz-system-shell" } },
+}
+]])
+f_ue:close()
+local ue = run("_scratch_userenv.lua")
+assert(pos(ue, '"zzz-system-shell"') > 0, "system package stays in the IR")
+assert(not ue:find("zzz-user-only", 1, true),
+       "user-environment package leaked into the system IR")
+os.remove("_scratch_userenv.lua")
 
 -- ====== local repositories: configure_repos gains repos list ======
 local f_lr = assert(io.open("_scratch_localrepo.lua", "w"))

@@ -204,6 +204,16 @@ function M.install_set(conf, backend, noboot)
             if not dcfg.enable then skip[dcfg] = true end
         end
     end
+    -- user-environment packages are NOT system closure: kodos user apply
+    -- owns that store (~/.cache/kodos/store; hardlinks from /kod/store are
+    -- impossible across filesystems, EXDEV proved on odin), so sweeping
+    -- them into the system install set only duplicated them. The one
+    -- exception is the login shell's package: users.*.shell resolves from
+    -- system /usr before any user farm exists, so it MUST be listed in
+    -- system packages (zsh/bash live there now).
+    for _, u in pairs(conf.users or {}) do
+        if u.environment then skip[u.environment] = true end
+    end
     local requested = M.canonical_names(conf, skip)
     if conf.desktop and conf.desktop.display_manager then
         requested[#requested + 1] = conf.desktop.display_manager
