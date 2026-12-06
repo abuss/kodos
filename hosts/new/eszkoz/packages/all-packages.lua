@@ -14,7 +14,11 @@ local all = {
                   "distrobox", "podman", "podman-compose", "podman-docker",
                   "qemu", "libvirt", "dnsmasq", "spice-gtk", "remmina",
                   "papers", "firefox", "openssh",
-                  "sane", "sane-airscan"), -- old hardware.sane
+                  "sane", "sane-airscan",
+                  -- zsh: users.abuss.shell = /usr/bin/zsh must resolve from
+                  -- system /usr at login, before any ~/.kodos farm exists
+                  -- -> system closure, not just the user environment.
+                  "zsh"), -- old hardware.sane
     cli_tools = base("ripgrep", "fd", "fzf", "broot", "lsd", "btop", "zoxide",
                      "lazygit", "wget", "tmux", "yazi", "zellij", "dua-cli",
                      "dust", "hyperfine", "gping", "fastfetch", "github-cli",

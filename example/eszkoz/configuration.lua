@@ -242,7 +242,7 @@ return {
             "zoxide", "lazygit", "wget", "hyperfine",
             "broot", "tmux", "dua-cli", "dust", "yazi",
             "zellij", "mc", "neovim", "git"),
-        base("stow", "htop", "less", "man", "shadow", "sudo"),
+        base("stow", "htop", "less", "man", "shadow", "sudo", "bash"),
         base("qemu", "libvirt", "dnsmasq", "podman",
             "podman-compose", "distrobox"),
         base("alacritty", "foot", "wezterm"),

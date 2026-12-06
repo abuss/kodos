@@ -13,7 +13,10 @@ local all = {
                      "zoxide", "lazygit", "wget", "hyperfine",
                      "broot", "tmux", "dua-cli", "dust", "yazi",
                      "zellij", "mc", "neovim", "git"),
-    system_tools = base("stow", "htop", "less", "man", "shadow", "sudo"),
+    -- bash: users.abuss.shell = /bin/bash must resolve from system /usr at
+    -- login, BEFORE any ~/.kodos farm exists -> system closure, not just the
+    -- user environment (install_set skips user environments).
+    system_tools = base("stow", "htop", "less", "man", "shadow", "sudo", "bash"),
     virtualization = base("qemu", "libvirt", "dnsmasq", "podman",
                           "podman-compose", "distrobox"),
     terminals = base("alacritty", "foot", "wezterm"),
