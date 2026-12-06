@@ -7,7 +7,7 @@
 # Payload staged under build/usb/stage (OUT=... overrides): bin/kodos (static,
 # from executor/), repo/x86_64 (live-host tools + APKINDEX; no kodos.apk),
 # indexes/ (3.24 main+community snapshots, cached in build/usb/iso/), config/
-# (bare-metal layer + target config), run-install.sh.
+# (standalone alpine-machine.lua), run-install.sh.
 #
 # The stick = the kodos INSTALL ISO (mkinstall-iso.sh: Alpine standard ISO
 # re-mastered with xorriso, payload grafted read-only at /kodos) dd'd onto the
@@ -100,6 +100,6 @@ echo "Boot the target from it (BIOS or UEFI, Secure Boot OFF), on the live syste
 echo "  ifconfig eth0 up && udhcpc -i <if>   # network is required"
 echo "  D=\$(find /media /run/media -maxdepth 4 -name run-install.sh | head -1)"
 echo "  cp -a \"\${D%/*}\" /root/kodos"
-echo "  vi /root/kodos/config/machine.lua    # the /dev/... disk line (lsblk)"
+echo "  vi /root/kodos/config/alpine-machine.lua  # the /dev/... disk line (lsblk)"
 echo "  sh /root/kodos/run-install.sh --dry-run"
 echo "  sh /root/kodos/run-install.sh"
