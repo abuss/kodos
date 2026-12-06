@@ -11,6 +11,11 @@ DESC_DIR=${ARCH_DESC_DIR:-/tmp/opencode/arch}
 export ARCH_DESC_DIR=$DESC_DIR
 mkdir -p "$TDIR"
 
+# kodos install creates its --root even for --dry-run, and this host is not
+# root, so /mnt is not writable. Point the launcher at a scratch root (the
+# live-stick install runs as root, where the /mnt default is correct).
+export TARGET_ROOT="$TDIR/arch-target"
+
 sh -n "$REPO/build/usb/mkinstall-arch-usb.sh" || {
     echo "FAIL: staging script syntax"; exit 1;
 }
@@ -140,8 +145,10 @@ printf '%s\n' "$DRY" | grep -q 'repos: arch' \
   || { echo "dry-run has no repo line"; exit 1; }
 printf '%s\n' "$DRY" | grep -q 'https://mirror.rackspace.com/archlinux' \
   || { echo "dry-run lost Arch mirror"; exit 1; }
-printf '%s\n' "$DRY" | grep -q 'install_packages' \
-  || { echo "dry-run has no package op"; exit 1; }
+# the plan's stream display truncates the middle for >6 ops, so prove the
+# closure resolved via the locked-package count, not a mid-stream op name.
+printf '%s\n' "$DRY" | grep -q 'packages locked' \
+  || { echo "dry-run locked no packages"; exit 1; }
 if printf '%s\n' "$DRY" | grep -qE 'APKINDEX|"type": "apk"|file:///'; then
   echo "Arch dry-run leaked apk/local-repo ops"; exit 1
 fi
