@@ -42,25 +42,26 @@ step "fetch deb trixie index" sh -c "
             | xz -dc | sed -n 's/^Package: //p'
     done | sort -u > $D/deb.all"
 
-E=$(dirname "$0")/../example/eszkoz
-X=$(dirname "$0")/../executor
+E=$(cd "$(dirname "$0")/../example/eszkoz" && pwd)
+X=$(cd "$(dirname "$0")/../executor" && pwd)
+L=$X/lua   # suites + toolchain live here; the config tree is external ($E)
 
 echo "== lua suites"
 for t in test-equivalence test-merge test-validate test-generate test-lock \
          check-test-arch check-test-deb; do
     case $t in
         check-test-arch) step "checker arch" sh -c \
-            "cd $E && lua check-packages.lua $D/arch.pkgs $D/arch.pkgs \
-             system.lua layers/ci-arch.lua layers/machine.lua layers/user.lua | tail -1 | grep -q '0 missing'" ;;
+            "cd $L && lua $E/check-packages.lua $D/arch.pkgs $D/arch.pkgs \
+             $E/system.lua $E/layers/ci-arch.lua $E/layers/machine.lua $E/layers/user.lua | tail -1 | grep -q '0 missing'" ;;
         check-test-deb) step "checker deb" sh -c \
-            "cd $E && lua check-packages.lua $D/deb.all $D/deb.all \
-             system.lua layers/ci-deb.lua layers/machine.lua layers/user.lua | tail -1 | grep -q '0 missing'" ;;
-        *) step "$t" sh -c "cd $E && lua $t.lua | tail -1 | grep -q '^PASS'" ;;
+            "cd $L && lua $E/check-packages.lua $D/deb.all $D/deb.all \
+             $E/system.lua $E/layers/ci-deb.lua $E/layers/machine.lua $E/layers/user.lua | tail -1 | grep -q '0 missing'" ;;
+        *) step "$t" sh -c "cd $L && lua $t.lua | tail -1 | grep -q '^PASS'" ;;
     esac
 done
 step "checker alpine" sh -c \
-    "cd $E && lua check-packages.lua $D/main-324.pkgs $D/community-324.pkgs \
-     system.lua layers/machine.lua layers/user.lua | tail -1 | grep -q '0 missing'"
+    "cd $L && lua $E/check-packages.lua $D/main-324.pkgs $D/community-324.pkgs \
+     $E/system.lua $E/layers/machine.lua $E/layers/user.lua | tail -1 | grep -q '0 missing'"
 
 echo "== executor"
 step "go vet" sh -c "cd $X && go vet ./..."

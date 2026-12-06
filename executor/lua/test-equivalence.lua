@@ -12,7 +12,7 @@ local function load_modular()
     package.loaded["modules.services"] = nil
     package.loaded["modules.filesystems"] = nil
     package.loaded["packages.all-packages"] = nil
-    return dofile("system.lua")
+    return dofile("../../example/eszkoz/system.lua")
 end
 
 local function load_monolithic()

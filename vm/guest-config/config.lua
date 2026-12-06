@@ -1,8 +1,10 @@
 -- /etc/kodos/config.lua — the VM's OWN config: the machine managing itself.
 -- vm/vm-layer.lua ships this file into the image at bootstrap (write_file),
 -- because `kodos apply` reads its config from DISK and the kodos binary embeds
--- only the TOOLCHAIN (system.lua + modules/ + packages/ + backends/ come out
--- of the binary's preload set), never the machine's config.
+-- only the TOOLCHAIN, never the machine's config. The eszkoz base tree
+-- (system.lua + home.lua + modules/ + packages/) is shipped next to this file
+-- at /etc/kodos/, so require("system")/require("modules.*") resolve there —
+-- `kodos apply` passes the config's own directory as the Lua search path.
 --
 -- The build host's layer files (vm/vm-layer.lua, example/eszkoz/layers/*) are
 -- NOT on this machine, so their content is mirrored below as literal overlays
@@ -12,7 +14,7 @@
 --     kodos apply --dry-run && kodos apply     (config.lua in /etc/kodos = the default)
 local resolve = require("resolve") -- embedded: the config-layer merge rules
 
-local conf = require("system") -- embedded eszkoz base profile (users/home/etc)
+local conf = require("system") -- eszkoz base profile at /etc/kodos/system.lua
 
 -- ---- vm/vm-layer.lua material (throwaway test machine) ----
 conf = resolve.deep_merge(conf, {

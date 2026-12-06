@@ -2,6 +2,20 @@
 -- system.lua assembles the system layer; modules/ + packages/ mirror the
 -- Guix split; home.lua is the per-user environment layer.
 -- Equivalent to configuration.lua (same table) — see test-equivalence.lua.
+
+-- Make this tree's sibling modules (modules/, packages/, home.lua) importable
+-- no matter who loads it. kodos install/apply/shell pass the config dir as the
+-- Lua search path, but the in-process test harness (suitetest) does not, and a
+-- modular config that can't find its own parts is broken either way. Derive
+-- this file's own directory and prepend it to package.path.
+do
+    local info = debug and debug.getinfo and debug.getinfo(1, "S")
+    local dir = info and info.source and info.source:match("^@?(.*)/[^/]+$")
+    if dir and dir ~= "" then
+        package.path = dir .. "/?.lua;" .. dir .. "/?/init.lua;" .. package.path
+    end
+end
+
 local k = require("kodos")
 local apk, service, extend = k.apk, k.service, k.extend
 

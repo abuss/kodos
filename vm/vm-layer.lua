@@ -51,6 +51,23 @@ return {
     files = {
         config = { path = "/etc/kodos/config.lua",
                    content = sibling("guest-config/config.lua") },
+        -- the eszkoz base tree, shipped alongside: config.lua does
+        -- require("system"), and day-2 `kodos apply` passes the config's own
+        -- directory (/etc/kodos) as the Lua search path, so system.lua + its
+        -- modules/ + packages/ + home.lua resolve on the guest. (The binary
+        -- embeds only the toolchain — no config is embedded anymore.)
+        base_system = { path = "/etc/kodos/system.lua",
+                        content = sibling("../example/eszkoz/system.lua") },
+        base_home = { path = "/etc/kodos/home.lua",
+                      content = sibling("../example/eszkoz/home.lua") },
+        base_users = { path = "/etc/kodos/modules/users.lua",
+                       content = sibling("../example/eszkoz/modules/users.lua") },
+        base_filesystems = { path = "/etc/kodos/modules/filesystems.lua",
+                             content = sibling("../example/eszkoz/modules/filesystems.lua") },
+        base_services = { path = "/etc/kodos/modules/services.lua",
+                          content = sibling("../example/eszkoz/modules/services.lua") },
+        base_packages = { path = "/etc/kodos/packages/all-packages.lua",
+                          content = sibling("../example/eszkoz/packages/all-packages.lua") },
         -- test creds, already public in this repo (vm/run.sh prints them);
         -- 0600 because that is the executor's secrets-store contract
         secrets = { path = "/etc/kodos/secrets.json", mode = "0600", content = [[{

@@ -164,7 +164,8 @@ do_install() {
         # regenerate the stream from the config: partition ops are emitted for
         # nbd0, then swapped to the index we actually attached (a foreign or
         # dead-burned nbd0 may have forced us higher)
-        lua generate.lua system.lua "$REPO/vm/vm-layer.lua" ../../example/eszkoz/layers/machine.lua \
+        lua generate.lua ../../example/eszkoz/system.lua "$REPO/vm/vm-layer.lua" \
+            ../../example/eszkoz/layers/machine.lua \
             ../../example/eszkoz/layers/user.lua > "$VMDIR/actions.json"
         if [ "${NBD#/dev/nbd}" != 0 ]; then
             sed -i "s|nbd0|nbd${NBD#/dev/nbd}|g" "$VMDIR/actions.json"
@@ -177,7 +178,7 @@ do_install() {
 
     relock() {
         lua lockfile.lua 0 "$D/main-324.apkindex" "$D/community-324.apkindex" "$VMDIR/repo/x86_64/APKINDEX.tar.gz" -- \
-            system.lua "$REPO/vm/vm-layer.lua" ../../example/eszkoz/layers/machine.lua ../../example/eszkoz/layers/user.lua \
+            ../../example/eszkoz/system.lua "$REPO/vm/vm-layer.lua" ../../example/eszkoz/layers/machine.lua ../../example/eszkoz/layers/user.lua \
             > "$VMDIR/generation-0.json"
     }
     relock

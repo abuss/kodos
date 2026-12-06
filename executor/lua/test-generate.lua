@@ -26,7 +26,7 @@ local function pos(out, s)
 end
 
 -- ====== base only: everything the config states directly ======
-local base = run("system.lua")
+local base = run("../../example/eszkoz/system.lua")
 assert(pos(base, '"unit": "cupsd"') > 0,
        "printing enabled in base config")
 assert(pos(base, '"timeout": 10') > 0, "base bootloader timeout")
@@ -42,7 +42,7 @@ assert(pos(base, '"partition": "tmpfs"') < pos(base, '"op": "create_generation"'
        "tmpfs /tmp must be mounted before generation activation")
 
 -- ====== layered: machine + user overlays change exactly what they say ======
-local out = run("system.lua ../../example/eszkoz/layers/machine.lua ../../example/eszkoz/layers/user.lua")
+local out = run("../../example/eszkoz/system.lua ../../example/eszkoz/layers/machine.lua ../../example/eszkoz/layers/user.lua")
 
 -- backend resolution happened (distro names, not canonical)
 assert(pos(out, '"clang20"') and not out:find("clang19", 1, true))
@@ -118,7 +118,7 @@ for _, s in ipairs(order) do
 end
 
 -- determinism: two runs byte-identical
-local again = run("system.lua ../../example/eszkoz/layers/machine.lua ../../example/eszkoz/layers/user.lua")
+local again = run("../../example/eszkoz/system.lua ../../example/eszkoz/layers/machine.lua ../../example/eszkoz/layers/user.lua")
 assert(out == again, "generator output is not deterministic")
 
 -- flatpak: repos.flatpak + {repo="flatpak"} tags -> backend tool package,
@@ -134,7 +134,7 @@ return {
 }
 ]])
 f2:close()
-local fp = run("system.lua", "_scratch_flatpak.lua")
+local fp = run("../../example/eszkoz/system.lua", "_scratch_flatpak.lua")
 assert(pos(fp, '"flatpak"') < pos(fp, '"op": "install_packages"'),
        "backend flatpak tool package must be in the install set")
 assert(pos(fp, '"op": "install_packages"') < pos(fp, '"op": "configure_flatpak_remote"'),
@@ -158,7 +158,7 @@ f_lr:write([[
 return { repositories = { mylocal = { url = "file:///kod/repo" } } }
 ]])
 f_lr:close()
-local lr = run("system.lua _scratch_localrepo.lua")
+local lr = run("../../example/eszkoz/system.lua _scratch_localrepo.lua")
 assert(lr:find('"repos"', 1, true), "configure_repos must carry repos list when repositories present")
 assert(lr:find('"name": "mylocal"', 1, true), "repo name must appear in repos list")
 assert(lr:find('"url": "file:///kod/repo"', 1, true), "repo url must appear in repos list")
@@ -173,7 +173,7 @@ f_ct:write([[
 return { repositories = { myrepo = { url = "file:///kod/repo", src = "vm/repo" } } }
 ]])
 f_ct:close()
-local ct = run("system.lua _scratch_copytree.lua")
+local ct = run("../../example/eszkoz/system.lua _scratch_copytree.lua")
 local ct_pos = ct:find('"op": "copy_tree"', 1, true)
 local cr_pos = ct:find('"op": "configure_repos"', 1, true)
 assert(ct_pos, "copy_tree op must be present when repository has src")
@@ -187,7 +187,7 @@ while true do
     if not nxt then break end
     last_mount = nxt
 end
-assert(last_mount > 0, "system.lua storage must emit mount ops")
+assert(last_mount > 0, "../../example/eszkoz/system.lua storage must emit mount ops")
 assert(ct_pos > last_mount and cr_pos > last_mount,
        "copy_tree and configure_repos must follow the storage mounts")
 assert(cr_pos < ct:find('"op": "write_file"', 1, true)
@@ -213,7 +213,7 @@ return { files = {
 } }
 ]])
 f_ft:close()
-local ft = run("system.lua _scratch_files.lua")
+local ft = run("../../example/eszkoz/system.lua _scratch_files.lua")
 assert(ft:find('"path": "/etc/kodos/config.lua"', 1, true)
        and ft:find('"content": "return {}\\n"', 1, true),
        "a files entry must emit a write_file carrying its path + content")
@@ -236,10 +236,10 @@ f4:write('return { services = { weirdsvc = { enable = true, typo_key = true } } 
 f4:close()
 local err4
 if os.getenv("KODOS_INPROCESS") == "1" then
-    local ok, e = pcall(kodos_run, "generate.lua", "system.lua", "_scratch_svc.lua")
+    local ok, e = pcall(kodos_run, "generate.lua", "../../example/eszkoz/system.lua", "_scratch_svc.lua")
     err4 = ok and "" or tostring(e)
 else
-    local h4 = assert(io.popen((os.getenv("KODOS_LUA_CMD") or "lua") .. " generate.lua system.lua _scratch_svc.lua 2>&1"))
+    local h4 = assert(io.popen((os.getenv("KODOS_LUA_CMD") or "lua") .. " generate.lua ../../example/eszkoz/system.lua _scratch_svc.lua 2>&1"))
     err4 = h4:read("*a")
     h4:close()
 end
@@ -253,10 +253,10 @@ f3:write('return { packages = { { repo = "flatpak", name = "org.gimp.GIMP" } } }
 f3:close()
 local err2
 if os.getenv("KODOS_INPROCESS") == "1" then
-    local ok, e = pcall(kodos_run, "generate.lua", "system.lua", "_scratch_flatpak2.lua")
+    local ok, e = pcall(kodos_run, "generate.lua", "../../example/eszkoz/system.lua", "_scratch_flatpak2.lua")
     err2 = ok and "" or tostring(e)
 else
-    local h2 = assert(io.popen((os.getenv("KODOS_LUA_CMD") or "lua") .. " generate.lua system.lua _scratch_flatpak2.lua 2>&1"))
+    local h2 = assert(io.popen((os.getenv("KODOS_LUA_CMD") or "lua") .. " generate.lua ../../example/eszkoz/system.lua _scratch_flatpak2.lua 2>&1"))
     err2 = h2:read("*a")
     h2:close()
 end
@@ -270,10 +270,10 @@ f:write('return { boot = { kernel = { variant = "hardened" } } }')
 f:close()
 local err
 if os.getenv("KODOS_INPROCESS") == "1" then
-    local ok, e = pcall(kodos_run, "generate.lua", "system.lua", "_scratch.lua")
+    local ok, e = pcall(kodos_run, "generate.lua", "../../example/eszkoz/system.lua", "_scratch.lua")
     err = ok and "" or tostring(e)
 else
-    local h = assert(io.popen((os.getenv("KODOS_LUA_CMD") or "lua") .. " generate.lua system.lua _scratch.lua 2>&1"))
+    local h = assert(io.popen((os.getenv("KODOS_LUA_CMD") or "lua") .. " generate.lua ../../example/eszkoz/system.lua _scratch.lua 2>&1"))
     err = h:read("*a")
     h:close()
 end
@@ -283,10 +283,10 @@ assert(err:find("not offered by backend", 1, true),
 
 -- ====== --inplace: storage ops filtered, rest intact ======
 -- Use the layered config which exercises partition_disk/format/create_swap.
-local inplace_args = "system.lua ../../example/eszkoz/layers/machine.lua ../../example/eszkoz/layers/user.lua --inplace"
+local inplace_args = "../../example/eszkoz/system.lua ../../example/eszkoz/layers/machine.lua ../../example/eszkoz/layers/user.lua --inplace"
 local ip
 if os.getenv("KODOS_INPROCESS") == "1" then
-    ip = kodos_run("generate.lua", "system.lua",
+    ip = kodos_run("generate.lua", "../../example/eszkoz/system.lua",
         "../../example/eszkoz/layers/machine.lua",
         "../../example/eszkoz/layers/user.lua", "--inplace")
 else

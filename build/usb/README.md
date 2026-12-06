@@ -79,8 +79,9 @@ exist on this live image anyway).
 
 ## 4. Edit the machine config (before installing)
 
-`/root/kodos/config/machine.lua` decides what gets installed. The two things
-to check every time:
+`/root/kodos/config/alpine-machine.lua` decides what gets installed. It is a
+standalone config (no base profile layered in; the repo's desktop profile
+tree lives in `example/eszkoz/`). The two things to check every time:
 
 - **the disk**: `storage = { devices = { disk0 = { device = "/dev/sda" } } }`
   — identify disks with `cat /proc/partitions` (`lsblk` does not exist on
@@ -91,11 +92,11 @@ to check every time:
 
 Also worth knowing:
 
-- Partition layout comes from the base profile (ESP 512MB, root 64GB, home
-  remainder, 34GB swap) — placeholder sizes; the fixed parts already total
-  ~99GB, so the target disk must be >= ~100GB (qemu test disks smaller than
-  that fail with `no room on a NNMB disk`). Adjust the layer if the real
-  disk disagrees.
+- Partition layout is in this one file (ESP 512MB, root 32GB, home
+  remainder, 8GB swap) — placeholder sizes; the fixed parts total ~41GB, so
+  the target disk must be >= ~41GB (qemu test disks smaller than that fail
+  with `no room on a NNMB disk`). Adjust the config if the real disk
+  disagrees.
 - The machine config ships a trimmed `/etc/mkinitfs/mkinitfs.conf` (no
   `kms`): Alpine's default sweeps the GPU driver trees + all their firmware
   blobs into every initramfs (~100MB+), and minimal UEFI firmwares (e.g.
@@ -103,13 +104,13 @@ Also worth knowing:
   needed before the root mount; the GPU comes up under openrc.
 - Kernel: the Alpine default variant is `linux-lts` + `linux-firmware`,
   right for real hardware. No override needed.
-- Users come from the eszkoz base profile (e.g. `abuss`). Accounts without a
+- The config declares the accounts: `root` and `abuss`. Accounts without a
   password hash are created *without a password*: give the root password at
   the install prompt, and add hashes for other users via
   `/root/kodos/config/secrets.json` (`{"users.NAME.hashed_password":
   "<openssl passwd -6 ...>"}`, kept out of git) if you want them usable.
 - Wi-Fi for the installed machine: add a `connections` entry with
-  `psk = { secret = "wifi.x.psk" }` in the layer and the psk in that same
+  `psk = { secret = "wifi.x.psk" }` in the config and the psk in that same
   secrets.json.
 
 ## 5. Install
@@ -122,8 +123,10 @@ sh /root/kodos/run-install.sh             # typed `yes`, then it installs
 
 The installer runs the proven sequence: generate the action stream, version-
 lock it against the index snapshots, then execute: partition → format →
-mount → install ~100 packages from the mirror → render config → generation
-0 + grub → install the static `kodos` binary into that generation → done.
+mount → install the base system from the mirror (the alpine-base closure
+plus `sudo`; this media config is minimal — the full desktop profile is the
+repo's `example/eszkoz/` tree) → render config → generation 0 + grub →
+install the static `kodos` binary into that generation → done.
 It prompts for the root password (empty = console login without password)
 unless you shipped
 `config/secrets.json`; that file also lands on the machine.
@@ -146,6 +149,9 @@ reboot            # pull the stick; grub entry "Kodos generation 0" boots
 ```
 
 Login as root (or the console account). The machine now manages itself:
+`/etc/kodos/config.lua` is the media's `alpine-machine.lua` content (its
+sibling `alpine-machine.lua` is shipped beside it so the config's
+`sibling()` calls resolve on day 2).
 
 ```sh
 kodos status                  # generations + which is current
@@ -169,7 +175,7 @@ means the mkinitfs trim above did not land — see that bullet).
 - `ERROR: blkid missing` — you booted something that is not the Alpine
   standard stick (the installer checks util-linux).
 - `ERROR: ... is the USB stick this script runs from` — wrong disk name in
-  `machine.lua`; `cat /proc/partitions` on the live (no lsblk there), edit, re-run.
+  `alpine-machine.lua`; `cat /proc/partitions` on the live (no lsblk there), edit, re-run.
 - `$DEV is not a block device` — same; the config must name a disk that
   exists on THIS machine.
 - No network: `udhcpc -i <iface>` (`ip link` to list interfaces); the
