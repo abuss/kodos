@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -83,5 +85,57 @@ func TestRewriteDevices(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q:\n%s", want, out)
 		}
+	}
+}
+
+// stageConfig seeds the installed machine's own config at /etc/kodos/config.lua
+// so day-2 `kodos apply` (which defaults to exactly that path) can find it.
+// The odin reinstall broke this: its config embedded machine-id but never
+// config.lua, so the toolchain was on disk but blind (2026-12-05). A config
+// whose files section already wrote that path wins (no overwrite); a DIR
+// entry (config.lua + sibling layers) is left to the config's own embed, so
+// stageConfig must NOT copy just the base and strand the layers.
+func TestStageConfig(t *testing.T) {
+	// (a) single FILE entry, target absent -> copied verbatim
+	root := t.TempDir()
+	entry := filepath.Join(t.TempDir(), "odin.lua")
+	if err := os.WriteFile(entry, []byte("return {x=1}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := stageConfig(root, entry, entry); err != nil {
+		t.Fatal(err)
+	}
+	got := filepath.Join(root, "etc", "kodos", "config.lua")
+	if b, err := os.ReadFile(got); err != nil || string(b) != "return {x=1}" {
+		t.Fatalf("single-file entry: staged content %q err %v", b, err)
+	}
+
+	// (b) config already wrote it during apply -> untouched (config wins)
+	root2 := t.TempDir()
+	dst2 := filepath.Join(root2, "etc", "kodos", "config.lua")
+	if err := os.MkdirAll(filepath.Dir(dst2), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dst2, []byte("CONFIG-DECLARED"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := stageConfig(root2, entry, entry); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(dst2); string(b) != "CONFIG-DECLARED" {
+		t.Fatalf("config-declared config.lua overwritten: %q", b)
+	}
+
+	// (c) DIR entry (base + sibling layers) -> skipped, base not stranded
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "config.lua"), []byte("sibling layer base"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root3 := t.TempDir()
+	if err := stageConfig(root3, filepath.Join(dir, "config.lua"), dir); err != nil {
+		t.Fatal(err)
+	}
+	if lexists(filepath.Join(root3, "etc", "kodos", "config.lua")) {
+		t.Fatal("DIR entry must not auto-stage just the base config.lua")
 	}
 }
