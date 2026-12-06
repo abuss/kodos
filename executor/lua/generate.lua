@@ -5,6 +5,7 @@
 local resolve = require("resolve")
 local validate = require("validate")
 local json = require("json")
+local b64 = require("b64")
 
 -- Strip --inplace from args before config loading
 local inplace = false
@@ -19,6 +20,7 @@ arg = filtered_args
 -- (before merge) so we can resolve relative src paths against that layer's dir.
 -- Last declaration of a name wins (mirrors the merge order).
 local repo_src_provenance = {} -- name -> absolute src path
+local file_src_provenance = {} -- files entry name -> absolute src path
 do
     -- capture cwd once; layer paths relative to it or to their own dir
     -- ponytail: dofile re-executes each layer; layers assumed pure data (return table only); revisit if layers ever acquire side effects
@@ -27,18 +29,27 @@ do
     cwd_h:close()
     for _, p in ipairs(arg) do
         local layer = dofile(p)
-        if type(layer) == "table" and type(layer.repositories) == "table" then
+        if type(layer) == "table" then
             local layer_dir = p:match("^(.*)/[^/]+$") or "."
             if layer_dir:sub(1,1) ~= "/" then
                 layer_dir = cwd .. "/" .. layer_dir
             end
-            for name, entry in pairs(layer.repositories) do
+            for name, entry in pairs(layer.repositories or {}) do
                 if type(entry) == "table" and entry.src then
                     local src = entry.src
                     if src:sub(1, 1) ~= "/" then
                         src = layer_dir .. "/" .. src
                     end
                     repo_src_provenance[name] = src
+                end
+            end
+            for name, entry in pairs(layer.files or {}) do
+                if type(entry) == "table" and type(entry.src) == "string" then
+                    local src = entry.src
+                    if src:sub(1, 1) ~= "/" then
+                        src = layer_dir .. "/" .. src
+                    end
+                    file_src_provenance[name] = src
                 end
             end
         end
@@ -230,6 +241,19 @@ if conf.files then
     for _, n in ipairs(fnames) do
         local f = conf.files[n]
         local a = { path = f.path, content = f.content }
+        if f.src then
+            -- src variant: ship the host file's bytes as base64 (the JSON
+            -- IR transport is text-only); the executor decodes on write
+            local p = file_src_provenance[n] or f.src
+            local h = io.open(p, "rb")
+            if not h then
+                io.stderr:write("ERROR: files." .. n .. ".src: cannot read " .. p .. "\n")
+                os.exit(1)
+            end
+            a.content = b64.encode(h:read("*a"))
+            h:close()
+            a.encoding = "base64"
+        end
         if f.mode then a.mode = f.mode end
         act("write_file", a)
     end

@@ -2,6 +2,7 @@
 -- Arguments: system config, optional user config, username, JSON system repo names.
 local validate = require("validate")
 local json = require("json")
+local b64 = require("b64")
 
 local system_path = assert(arg[1], "system config path required")
 local user_path = arg[2] or ""
@@ -131,6 +132,35 @@ if #errs > 0 then
     for _, e in ipairs(errs) do io.stderr:write("SCHEMA ERROR: " .. e .. "\n") end
     os.exit(1)
 end
+
+-- files src entries: inline the host file's bytes as base64 (the JSON
+-- handoff to the Go side is text-only). src was declared relative to the
+-- config that owns it; merged.files holds references into these tables, so
+-- mutating entries here updates the merged view. Runs AFTER validation:
+-- the src/content XOR and type checks must see the raw entry first.
+local function inline_src(files, cfg_path)
+    local cdir = cfg_path ~= "" and (cfg_path:match("^(.*)/[^/]+$") or ".")
+    for name, f in pairs(files or {}) do
+        if type(f) == "table" and type(f.src) == "string" then
+            local p = f.src
+            if p:sub(1, 1) ~= "/" then
+                p = (cdir or ".") .. "/" .. p
+            end
+            local h = io.open(p, "rb")
+            if not h then
+                io.stderr:write("USER ERROR: files." .. name
+                    .. ".src: cannot read " .. p .. "\n")
+                os.exit(1)
+            end
+            f.content = b64.encode(h:read("*a"))
+            h:close()
+            f.encoding = "base64"
+            f.src = nil
+        end
+    end
+end
+inline_src(seed.files, system_path)
+inline_src(user.files, user_path)
 
 local repo_names = {}
 for name in pairs(merged.repos or {}) do repo_names[#repo_names + 1] = name end

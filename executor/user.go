@@ -7,6 +7,7 @@ package main
 // docs/superpowers/specs/2026-12-02-user-level-install-design.md
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -39,9 +40,27 @@ type userPackage struct {
 }
 
 type userFile struct {
-	Path    string `json:"path"`
-	Content string `json:"content"`
-	Mode    string `json:"mode"`
+	Path     string `json:"path"`
+	Content  string `json:"content"`
+	Mode     string `json:"mode"`
+	Encoding string `json:"encoding"` // "base64" for src entries; "" = literal
+}
+
+// userFileContent decodes a config file entry's payload. userconf.lua
+// base64-encodes `src` files (binary payloads cannot travel the JSON
+// handoff as raw bytes); everything else is literal text.
+func userFileContent(f userFile) ([]byte, error) {
+	if f.Encoding == "" {
+		return []byte(f.Content), nil
+	}
+	if f.Encoding != "base64" {
+		return nil, fmt.Errorf("file %s: unknown encoding %q", f.Path, f.Encoding)
+	}
+	b, err := base64.StdEncoding.DecodeString(f.Content)
+	if err != nil {
+		return nil, fmt.Errorf("file %s: bad base64 content: %w", f.Path, err)
+	}
+	return b, nil
 }
 
 type userConfig struct {
@@ -334,7 +353,11 @@ func userApply(args []string) error {
 		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(path, []byte(f.Content), os.FileMode(mode)); err != nil {
+		data, err := userFileContent(f)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, data, os.FileMode(mode)); err != nil {
 			return err
 		}
 	}

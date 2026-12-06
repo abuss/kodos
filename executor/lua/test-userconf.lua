@@ -71,6 +71,20 @@ assert(dup_count == 1, "name collision not deduped (found " .. dup_count .. " du
 assert(out:find('"version": "9"', 1, true), "user entry did not win the name collision")
 assert(out:find('"path": ".new"', 1, true) and out:find('"path": ".kept"', 1, true)
     and out:find('"path": ".added"', 1, true), "files were not merged per key")
+
+-- files src: binary payloads (face/background) travel base64-encoded, on
+-- BOTH sides; src resolves relative to the declaring config file's dir
+local bh = assert(io.open(dir .. "/blob.bin", "wb"))
+bh:write("\1\2\255")
+bh:close()
+out = run([[{ users = { alice = { environment = {
+    files = { seedface = { path = ".face", src = "blob.bin" } } } } } }]],
+    [[{ files = { wall = { path = ".config/background", src = "blob.bin" } } }]])
+assert(out:find('"content": "AQL/"', 1, true), "files src not base64-encoded")
+assert(out:find('"encoding": "base64"', 1, true), "base64 encoding tag not emitted")
+
+must_fail("{}", [[{ files = { bad = { path = ".x", content = "y", src = "blob.bin" } } }]],
+    "SCHEMA ERROR: $.files.bad: must set exactly one of content or src")
 assert(not out:find('"path": ".old"', 1, true), "user file did not replace colliding seed file")
 
 must_fail("{}", [[{ repos = { base = { type = "apk", mirror = "https://user" } } }]],

@@ -19,6 +19,24 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
+// config user files may carry src = <file>: userconf.lua ships the bytes
+// base64-encoded (JSON transport is text-only); user apply must decode.
+func TestUserFileContent(t *testing.T) {
+	b, err := userFileContent(userFile{Path: ".face", Content: "AQL/", Encoding: "base64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != "\x01\x02\xff" {
+		t.Fatalf("content = %q, want bytes 01 02 ff", b)
+	}
+	if b, err := userFileContent(userFile{Path: ".x", Content: "plain"}); err != nil || string(b) != "plain" {
+		t.Fatalf("plain content = %q, err %v", b, err)
+	}
+	if _, err := userFileContent(userFile{Path: ".x", Content: "!!!", Encoding: "base64"}); err == nil {
+		t.Fatal("invalid base64 must be a hard error")
+	}
+}
+
 // TestPlanFarm tests planFarm behavior: create links, refuse foreign, unlink stale managed, keep current managed, ignore stale foreign.
 func TestPlanFarm(t *testing.T) {
 	tests := []struct {

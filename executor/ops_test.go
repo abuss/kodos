@@ -157,6 +157,34 @@ func TestWriteFileExplicitMode(t *testing.T) {
 	}
 }
 
+// config `files` entries may carry src = <file>; the generator ships the
+// bytes base64-encoded (the IR JSON transport is text-only: Go's JSON
+// decoder replaces invalid UTF-8 with U+FFFD). The executor must decode
+// before writing, and refuse malformed base64 loudly.
+func TestWriteFileBase64(t *testing.T) {
+	root := t.TempDir()
+	e := &executor{s: &system{chroot: root}}
+	if err := e.writeFile(map[string]any{
+		"op": "write_file", "path": "/usr/share/blob",
+		"content": "AQL/", "encoding": "base64",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(root, "usr/share/blob"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != "\x01\x02\xff" {
+		t.Fatalf("content = %q, want bytes 01 02 ff", b)
+	}
+	if err := e.writeFile(map[string]any{
+		"op": "write_file", "path": "/usr/share/bad",
+		"content": "!!!", "encoding": "base64",
+	}); err == nil {
+		t.Fatal("invalid base64 must be a hard error, not a silent write")
+	}
+}
+
 // Real bare-metal round (2026-11-16): a disk with a STALE SWAP signature on
 // the partition config wants as ext4 (left by a crashed/partial run or an
 // accidental mkswap) made format "succeed" via repairFS(no-op for swap), and
