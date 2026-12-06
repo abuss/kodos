@@ -1,3 +1,5 @@
+> **Historical snapshot (November 2026).** Preserved as-is for the record. The product has since shipped (Go executor, `kodos install`, Arch backend, AUR, flatpak, user-level install): commands, paths and feature-status claims below no longer match this repo. See the root README.md and docs/INSTALL.md for current state.
+
 # Alpine Kodos Feasibility Evaluation - Complete Index
 
 ## Quick Navigation

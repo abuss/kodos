@@ -1,3 +1,4 @@
+HISTORICAL SNAPSHOT (November 2026). Preserved as-is for the record; the product has since shipped. See the root README.md and docs/INSTALL.md for current state.
 ╔════════════════════════════════════════════════════════════════════════════════╗
 ║                   ALPINE KODOS FEASIBILITY EVALUATION                          ║
 ║                              COMPLETE REPORT                                   ║

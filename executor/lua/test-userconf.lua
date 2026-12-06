@@ -134,5 +134,18 @@ assert(out:find('only-aur', 1, true), "aur-only seed entry not carried into the 
 must_fail("{}", nil,
     "USER ERROR: no user config () and no users.alice.environment seed")
 
+-- The DOCUMENTED local user config (root README.md points here) must really
+-- merge and validate: docs and example stay alive together or this fails.
+local ok, out_ex = pcall(kodos_run, "userconf.lua",
+    fixture([[{ users = { abuss = { environment = {
+        packages = { { repo = "base", name = "git" } } } } } }]]),
+    "../../example/user/config.lua", "abuss", '["base"]')
+assert(ok, "example/user/config.lua must merge cleanly: "
+    .. (tostring(out_ex):match("exit:%d+%s*\n([^\n]+)") or tostring(out_ex)))
+assert(out_ex:find('"name": "bat"', 1, true), "example user packages not merged")
+assert(out_ex:find('"name": "git"', 1, true), "system seed lost")
+assert(out_ex:find('"path": ".gitconfig"', 1, true), "example user files not merged")
+assert(out_ex:find('"name": "localrepo"', 1, true), "example user repo not merged")
+
 os.execute("rm -rf " .. dir)
 print("PASS: userconf merge, schema, and errors")

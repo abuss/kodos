@@ -121,14 +121,16 @@ sh /root/kodos/run-install.sh             # typed `yes`, then it installs
                                           # (add --device /dev/sdX to override the config)
 ```
 
-The installer runs the proven sequence: generate the action stream, version-
-lock it against the index snapshots, then execute: partition → format →
+`run-install.sh` is a thin launcher for the first-class `kodos install`
+command: it generates the action stream, version-locks it against the
+LIVE mirror indexes (the snapshots shipped on the media are only a
+cache/fallback), then executes: partition → format →
 mount → install the base system from the mirror (the alpine-base closure
 plus `sudo`; this media config is minimal — the full desktop profile is the
 repo's `example/eszkoz/` tree) → render config → generation 0 + grub →
 install the static `kodos` binary into that generation → done.
-It prompts for the root password (empty = console login without password)
-unless you shipped
+It prompts for the root password (empty = account locked, no password
+login) unless you shipped
 `config/secrets.json`; that file also lands on the machine.
 
 If it aborts, the flow is idempotent: a kodos partition table that already IS
@@ -197,12 +199,11 @@ means the mkinitfs trim above did not land — see that bullet).
   mount /dev/sda1 /mnt/x/boot`, `for f in dev proc sys; do mount --rbind
   /$f /mnt/x/$f; done`, then `chroot /mnt/x kodos rollback`.
 - `ERROR: lock_drift: X resolves to A but metadata pins B`: the executor
-  is fail-closed by design — the ISO froze its index snapshots at build
-  time and the mirror has since rolled that package. The media's
-  `run-install.sh` refreshes both indexes from the mirror at startup, so
-  current media should never hit this; on an older burn, refresh them in
-  the live copy and re-run:
-  `for r in main community; do wget -qO- https://dl-cdn.alpinelinux.org/alpine/v3.24/$r/x86_64/APKINDEX.tar.gz | tar -xzO APKINDEX > /root/kodos/indexes/$r-324.apkindex; done`
+  is fail-closed by design — `kodos install` fetches the repo indexes
+  LIVE from the mirror at startup, so the frozen snapshots on the media
+  never cause this; it only fires if the mirror rolled a package between
+  the index fetch and the fetch of the package itself. Re-run the
+  installer; it re-locks against a fresh index.
 - A boot dies in grub with `start_image() ... LOAD_ERROR`: the initramfs is
   too big for that firmware (see the mkinitfs bullet in section 4 — this is
   exactly how the NanoVM box failed at 180MB).

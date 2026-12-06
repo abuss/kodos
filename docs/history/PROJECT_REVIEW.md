@@ -1,3 +1,5 @@
+> **Historical snapshot (November 2026).** Preserved as-is for the record. The product has since shipped (Go executor, `kodos install`, Arch backend, AUR, flatpak, user-level install): commands, paths and feature-status claims below no longer match this repo. See the root README.md and docs/INSTALL.md for current state.
+
 # Linked Projects Review
 
 This workspace (`kodos-merge`) contains **4 linked projects** via symlinks. All four projects are interconnected parts of a Linux distribution building system called **KodOS**.
