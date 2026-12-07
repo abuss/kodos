@@ -103,6 +103,8 @@ layer). Check every time:
 ```sh
 sh /root/kodos/run-install.sh --dry-run
 sh /root/kodos/run-install.sh          # typed `yes`
+# a host config with any name: --config config/odin.lua (the Arch gates
+# read the repos type from the file, not the file name)
 ```
 
 The dry-run prints the whole action stream (`DRY-RUN configure_repos`,
