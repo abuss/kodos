@@ -1,8 +1,10 @@
 -- Home environment for 'abuss' — shared by both variants.
 -- Ported from hosts/old/eszkoz users.abuss: programs{} (git/starship/fish/zsh/
--- neovim/helix/emacs+extra_packages) become plain environment packages;
--- deploy_config flags and the dconf (gnome.lua) + WhiteSur theme builders have
--- no current equivalent: dropped. dotfile_manager -> dotfiles (same shape).
+-- neovim/helix/emacs+extra_packages) become plain environment packages; the
+-- dconf dict (gnome.lua) lands in config.dconf (kodos user apply runs the
+-- gsettings/git writers). WhiteSur theme builders dropped: theme CONTENT is
+-- dotfiles territory, theme SELECTION is a dconf setting. dotfile_manager ->
+-- dotfiles (same shape).
 -- aur() entries act only on the Arch backend (AUR is user-level only there);
 -- Alpine ignores them silently.
 local k = require("kodos")
@@ -24,6 +26,85 @@ return {
         git = { -- old programs.git config
             user = { name = "Antal Buss", email = "antal.buss@gmail.com" },
             core = { editor = "helix" },
+        },
+
+        -- Old gnome.lua dconf dict, ported: keys are gsettings SCHEMA ids
+        -- (the old file mixed dconf paths and ids; gsettings CLI normalizes
+        -- underscore key spelling, so keys stay as authored). On the headless
+        -- Alpine variant every gsettings action just SKIPs (no schema).
+        -- Dropped from the port: stale weather locations (raw GVariant of
+        -- Edmonton data) and the recursive-schema custom media keybindings
+        -- (gsettings cannot set recursive paths; theme-content builders are
+        -- dotfiles territory, see header).
+        dconf = {
+            ["org.gnome.desktop.background"] = {
+                color_shading_type = "solid",
+                picture_options = "zoom",
+                picture_uri = "file:///home/abuss/.config/background",
+                picture_uri_dark = "file:///home/abuss/.config/background",
+                primary_color = "#000000000000",
+                secondary_color = "#000000000000",
+            },
+            ["org.gnome.desktop.datetime"] = {
+                automatic_timezone = true,
+            },
+            ["org.gnome.desktop.interface"] = {
+                color_scheme = "prefer-dark",
+                cursor_theme = "Adwaita",
+                font_antialiasing = "rgba",
+                font_hinting = "slight",
+                gtk_theme = "Colloid-Dark",
+                icon_theme = "Colloid-nordic",
+                show_battery_percentage = true,
+            },
+            ["org.gnome.desktop.peripherals.mouse"] = {
+                natural_scroll = true,
+            },
+            ["org.gnome.desktop.peripherals.touchpad"] = {
+                two_finger_scrolling_enabled = true,
+            },
+            ["org.gnome.desktop.wm.keybindings"] = {
+                switch_to_workspace_1 = { "<Alt>1" },
+                switch_to_workspace_2 = { "<Alt>2" },
+                switch_to_workspace_3 = { "<Alt>3" },
+                switch_to_workspace_4 = { "<Alt>4" },
+            },
+            ["org.gnome.desktop.wm.preferences"] = {
+                button_layout = "appmenu:minimize,maximize,close",
+                focus_mode = "sloppy",
+                num_workspaces = 4,
+                workspace_names = { "Workspace 1", "Workspace 2",
+                                    "Workspace 3", "Workspace 4" },
+            },
+            ["org.gnome.mutter"] = {
+                dynamic_workspaces = false,
+                experimental_features = { "scale-monitor-framebuffer" },
+                workspaces_only_on_primary = true,
+            },
+            ["org.gnome.shell"] = {
+                enabled_extensions = {
+                    "apps-menu@gnome-shell-extensions.gcampax.github.com",
+                    "appindicatorsupport@rgcjonas.gmail.com",
+                    "blur-my-shell@aunetx",
+                    "dash-to-dock@micxgx.gmail.com",
+                    "status-icons@gnome-shell-extensions.gcampax.github.com",
+                    "user-theme@gnome-shell-extensions.gcampax.github.com",
+                    "workspace-indicator@gnome-shell-extensions.gcampax.github.com",
+                    "monitor@astraext.github.io",
+                    "weatheroclock@CleoMenezesJr.github.io",
+                    "tailscale@joaophi.github.com",
+                },
+            },
+            ["org.gnome.shell.extensions.dash-to-dock"] = {
+                custom_theme_shrink = true,
+                dash_max_icon_size = 32,
+                disable_overview_on_startup = true,
+                dock_position = "RIGHT",
+                show_trash = false,
+            },
+            ["org.gnome.shell.extensions.user-theme"] = {
+                name = "WhiteSur-Dark-alt-grey",
+            },
         },
     },
 

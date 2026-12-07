@@ -315,6 +315,7 @@ func cmdSuitetest() error {
 	suites := []string{
 		"test-merge.lua",
 		"test-validate.lua",
+		"test-settings.lua",
 		"test-userconf.lua",
 		"test-equivalence.lua",
 		"test-generate.lua",

@@ -2019,3 +2019,45 @@ func TestUserStoreGC(t *testing.T) {
 		t.Errorf("GC with no generations must not wipe the store: %v", err)
 	}
 }
+
+func TestRunUserSettings(t *testing.T) {
+	// happy path: argv success runs silently
+	if err := runUserSettings([]userSetting{
+		{Writer: "git", Argv: []string{"true"}},
+	}); err != nil {
+		t.Fatalf("successful action must not error: %v", err)
+	}
+	// tolerant action fails: SKIP line, apply continues (missing schema,
+	// headless box, no git — all normal for the same shared config)
+	if err := runUserSettings([]userSetting{
+		{Writer: "dconf", Argv: []string{"false"}, Tolerant: true},
+		{Writer: "git", Argv: []string{"true"}},
+	}); err != nil {
+		t.Fatalf("tolerant failure must SKIP and continue: %v", err)
+	}
+	// non-tolerant failure stops the apply
+	if err := runUserSettings([]userSetting{
+		{Writer: "git", Argv: []string{"false"}},
+	}); err == nil {
+		t.Fatal("non-tolerant failure must error")
+	}
+	// handler-emitted argv must be non-empty; defense against a broken handler
+	if err := runUserSettings([]userSetting{{Writer: "x", Argv: nil}}); err == nil {
+		t.Fatal("empty argv must error")
+	}
+	// the argv vector is exec'd, never run through a shell: a payload that
+	// breaks shell quoting must survive as a single literal argument
+	dir := t.TempDir()
+	weird := `safe'; touch pwned'`
+	if err := runUserSettings([]userSetting{{Writer: "t", Argv: []string{
+		"touch", filepath.Join(dir, weird),
+	}}}); err != nil {
+		t.Fatalf("argv exec failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, weird)); err != nil {
+		t.Errorf("argv element was not executed literally: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "pwned")); !os.IsNotExist(err) {
+		t.Error("settings argv reached a shell — must be exec-only")
+	}
+}

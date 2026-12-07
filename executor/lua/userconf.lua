@@ -3,6 +3,7 @@
 local validate = require("validate")
 local json = require("json")
 local b64 = require("b64")
+local settings = require("settings")
 
 local system_path = assert(arg[1], "system config path required")
 local user_path = arg[2] or ""
@@ -30,8 +31,8 @@ end
 user = user or {}
 
 -- The seed is the SYSTEM config's users.<name>.environment: a superset
--- shape (config/services/dotfiles there are the system home layer, consumed
--- by system apply, never by us — we only read packages/files/repos). Its
+-- shape (services/dotfiles there are the system home layer, consumed
+-- by system apply, never by us — we read packages/files/repos/config). Its
 -- aur/flatpak entries flow like any other (#48): AUR names are built into
 -- the user store at apply, flatpak ids install into the user's flatpak
 -- instance. Packages merge ADDITIVELY (seed first, user appended), like
@@ -59,6 +60,14 @@ end
 merged.files = {}
 for k, v in pairs(seed.files or {}) do merged.files[k] = v end
 for k, v in pairs(user.files or {}) do merged.files[k] = v end
+
+-- config: namespace-keyed settings source (dconf, git, ...). Namespaces
+-- merge per KEY like files: the user's namespace subtree wholly replaces the
+-- seed's. Consumed here via the settings registry (services/dotfiles stay
+-- inert system-home-layer keys).
+merged.config = {}
+for k, v in pairs(seed.config or {}) do merged.config[k] = v end
+for k, v in pairs(user.config or {}) do merged.config[k] = v end
 
 local system_repos = {}
 local pos = 1
@@ -114,19 +123,20 @@ for k, v in pairs(user.repos or {}) do
     merged.repos[k] = v
 end
 
--- Validate what we consume: the merged packages/files/repos triple (covers
--- user AND seed content), plus a top-level unknown-key check on the raw
--- USER config (typos there stay loud; the seed is governed by the system
+-- Validate what we consume: the merged packages/files/repos/config view
+-- (covers user AND seed content), plus a top-level unknown-key check on the
+-- raw USER config (typos there stay loud; the seed is governed by the system
 -- schema and its extra keys are simply not ours).
 local errs = {}
 for k in pairs(user) do
-    if k ~= "packages" and k ~= "files" and k ~= "repos" then
+    if k ~= "packages" and k ~= "files" and k ~= "repos" and k ~= "config" then
         errs[#errs + 1] = "$." .. k .. ": unknown key (typo?)"
     end
 end
 local validation = { packages = merged.packages }
 if next(merged.files) ~= nil then validation.files = merged.files end
 if next(merged.repos) ~= nil then validation.repos = merged.repos end
+if next(merged.config) ~= nil then validation.config = merged.config end
 for _, e in ipairs(validate.validateUser(validation)) do errs[#errs + 1] = e end
 if #errs > 0 then
     for _, e in ipairs(errs) do io.stderr:write("SCHEMA ERROR: " .. e .. "\n") end
@@ -177,10 +187,21 @@ for _, name in ipairs(repo_names) do
     }
 end
 
+-- settings actions: every merged config namespace dispatches to a registered
+-- writer (settings.lua). Handlers compute argv only; the Go executor runs
+-- them after farm activation. Unknown namespace = loud typo error, since the
+-- config subtree itself is free-form "any" in both schemas.
+local ok_settings, acts_or_err = pcall(settings.actions, merged.config)
+if not ok_settings then
+    io.stderr:write("USER ERROR: " .. tostring(acts_or_err) .. "\n")
+    os.exit(1)
+end
+
 print(json.encode({
     packages = merged.packages or {},
     -- empty Lua tables encode as [] not {}: the Go decoder wants a map,
     -- so omit the key entirely when there are no files.
     files = next(merged.files) ~= nil and merged.files or nil,
     repos = repos,
+    settings = #acts_or_err > 0 and acts_or_err or nil,
 }))

@@ -69,7 +69,7 @@ the system seed (`users.<you>.environment` in the machine config, e.g.
 
     ~/.config/kodos/config.lua          (default; -config FILE to override)
 
-Only three keys are accepted there — `packages`, `files`, `repos`:
+Only four keys are accepted there — `packages`, `files`, `repos`, `config`:
 
     return {
         packages = extend(
@@ -88,6 +88,14 @@ Only three keys are accepted there — `packages`, `files`, `repos`:
                 mirror = "file:///home/abuss/kodos/vm/repo",
                 src = "/home/abuss/kodos/vm/repo" },
         },
+        config = {
+            -- config.<namespace> dispatches to a registered settings
+            -- writer: dconf keys are gsettings schema ids, git nests to
+            -- dotted --global keys
+            git = { user = { name = "abuss", email = "abuss@example.com" } },
+            dconf = { ["org.gnome.desktop.interface"] = {
+                gtk_theme = "Colloid-Dark" } },
+        },
     }
 
 A full runnable copy is `example/user/config.lua` (the userconf suite
@@ -98,6 +106,10 @@ merges and validates it, so this cannot rot silently). Semantics:
 - `files` is a `$HOME`-relative farm (path escapes and `.kodos/`
   collisions are rejected), merged per key over the seed's files,
 - user repos are append-only and locked after the system repos,
+- `config` namespaces dispatch to registered settings writers (`dconf`
+  → `gsettings set`, `git` → `git config --global`); the actions run as
+  you AFTER the generation activates, and a missing tool or schema is a
+  printed `SKIP`, not a failure — the same config works headless,
 - `kodos user apply` locks against the system repo indexes, fetches into
   `~/.cache/kodos/store`, stamps `~/.kodos/generation/N`, re-farms the
   home files, and writes `~/.kodos/environment` (source it from your
