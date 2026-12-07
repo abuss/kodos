@@ -42,8 +42,19 @@ type userPackage struct {
 type userFile struct {
 	Path     string `json:"path"`
 	Content  string `json:"content"`
+	Src      string `json:"src"` // "fetch:<name>/<path>"; plain srcs were inlined by userconf.lua
+	Link     string `json:"link"`
 	Mode     string `json:"mode"`
 	Encoding string `json:"encoding"` // "base64" for src entries; "" = literal
+}
+
+// userFetch is one fetch entry from the merged config: a repo the Go side
+// downloads under ~/.kodos/fetch before file staging (config carries data
+// only; git is invoked here).
+type userFetch struct {
+	Type string `json:"type"`
+	URL  string `json:"url"`
+	Ref  string `json:"ref"`
 }
 
 // userSetting is one settings action emitted by userconf.lua's settings
@@ -105,6 +116,147 @@ func userFileContent(f userFile) ([]byte, error) {
 		return nil, fmt.Errorf("file %s: bad base64 content: %w", f.Path, err)
 	}
 	return b, nil
+}
+
+// resolveUserFetches materializes declared fetch entries under
+// ~/.kodos/fetch BEFORE file staging: link and fetch: src entries read from
+// these trees. An existing clone refreshes tolerantly (an offline apply keeps
+// the last fetched content); a first-clone failure is fatal — the entries
+// referencing it honestly cannot stage. The fetch dir sits outside the
+// generation root, so user-store GC never touches it.
+// ponytail: ref is a branch name; changing it on an existing clone needs
+// rm ~/.kodos/fetch/<name> (the tolerant pull then just keeps the old branch).
+func resolveUserFetches(home string, fetches map[string]userFetch) error {
+	names := make([]string, 0, len(fetches))
+	for name := range fetches {
+		names = append(names, name)
+	}
+	sort.Strings(names) // deterministic clone/refresh order
+	for _, name := range names {
+		f := fetches[name]
+		if f.Type != "git" {
+			return fmt.Errorf("fetch %s: unsupported type %q", name, f.Type)
+		}
+		dir := filepath.Join(home, ".kodos", "fetch", name)
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			args := []string{"-C", dir, "pull", "--ff-only"}
+			if f.Ref != "" {
+				args = append(args, "origin", f.Ref)
+			}
+			if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+				fmt.Printf("SKIP fetch %s: git pull: %s\n", name, strings.TrimSpace(string(out)))
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(dir), 0755); err != nil {
+			return err
+		}
+		args := []string{"clone", "--depth", "1"}
+		if f.Ref != "" {
+			args = append(args, "--branch", f.Ref)
+		}
+		args = append(args, f.URL, dir)
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			return fmt.Errorf("fetch %s: git clone: %s", name, strings.TrimSpace(string(out)))
+		}
+	}
+	return nil
+}
+
+// fetchTarget resolves a "fetch:<name>/<path>" reference to an absolute path
+// under <home>/.kodos/fetch. validate.lua checked the shape; this is the
+// trust-boundary re-check — a reference can never escape the fetch tree.
+func fetchTarget(home, ref string) (string, error) {
+	rest := strings.TrimPrefix(ref, "fetch:")
+	if rest == ref {
+		return "", fmt.Errorf("must be a fetch: reference (got %q)", ref)
+	}
+	name, sub, ok := strings.Cut(rest, "/")
+	if !ok || name == "" || sub == "" || name == "." || name == ".." {
+		return "", fmt.Errorf("must be fetch:<name>/<path> (got %q)", ref)
+	}
+	for _, seg := range strings.Split(sub, "/") {
+		if seg == "" || seg == ".." {
+			return "", fmt.Errorf("path must stay inside the fetch tree (got %q)", ref)
+		}
+	}
+	return filepath.Join(home, ".kodos", "fetch", name, filepath.FromSlash(sub)), nil
+}
+
+// stageUserFiles materializes the profile's home/ tree inside the staged
+// generation. content entries are written as files; fetch: src entries are
+// read from the resolved fetch tree (userconf.lua deliberately leaves them
+// unresolved); link entries become actual symlinks INTO the fetch tree, so
+// the farm link chains through (<home>/<rel> -> current/home/<rel> -> fetch
+// target) and conflict refusal, aged-out unlinks and the atomic alias flip
+// all apply to trees for free. mode is ignored on links (symlinks carry no
+// mode on Linux). Returns the sorted farm rels.
+func stageUserFiles(files map[string]userFile, stageDir, home string) ([]string, error) {
+	byPath := make(map[string]userFile, len(files))
+	rels := make([]string, 0, len(files))
+	for _, f := range files {
+		byPath[f.Path] = f
+		rels = append(rels, f.Path)
+	}
+	sort.Strings(rels)
+	for i := 1; i < len(rels); i++ {
+		if rels[i] == rels[i-1] {
+			return nil, fmt.Errorf("files: two entries claim the same path %q (winner would be arbitrary)", rels[i])
+		}
+	}
+	for _, rel := range rels {
+		f := byPath[rel]
+		if rel == "" {
+			return nil, fmt.Errorf("files: empty path")
+		}
+		mode := os.FileMode(0644)
+		if f.Mode != "" {
+			m, err := strconv.ParseInt(f.Mode, 8, 32) // "0600" is a valid base-8 literal
+			if err != nil {
+				return nil, fmt.Errorf("file %s: bad mode %q (octal string, e.g. \"0600\")", rel, f.Mode)
+			}
+			if m < 0 || m > 0o7777 {
+				return nil, fmt.Errorf("file %s: mode %q out of range (octal 0..7777)", rel, f.Mode)
+			}
+			mode = os.FileMode(m)
+		}
+		path := filepath.Join(stageDir, "home", rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			return nil, err
+		}
+		if f.Link != "" {
+			target, err := fetchTarget(home, f.Link)
+			if err != nil {
+				return nil, fmt.Errorf("file %s.link: %w", rel, err)
+			}
+			if _, err := os.Lstat(target); err != nil {
+				return nil, fmt.Errorf("file %s.link: link target missing: %s", rel, target)
+			}
+			if err := os.Symlink(target, path); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		var data []byte
+		if f.Src != "" { // fetch: src: userconf.lua left it for us to read
+			srcPath, err := fetchTarget(home, f.Src)
+			if err != nil {
+				return nil, fmt.Errorf("file %s.src: %w", rel, err)
+			}
+			if data, err = os.ReadFile(srcPath); err != nil {
+				return nil, fmt.Errorf("file %s.src: %w", rel, err)
+			}
+		} else {
+			var err error
+			if data, err = userFileContent(f); err != nil {
+				return nil, err
+			}
+		}
+		if err := os.WriteFile(path, data, os.FileMode(mode)); err != nil {
+			return nil, err
+		}
+	}
+	return rels, nil
 }
 
 type userConfig struct {
@@ -211,10 +363,11 @@ func userApply(args []string) error {
 		return fmt.Errorf("user config: %w", err)
 	}
 	var decoded struct {
-		Packages []userPackage       `json:"packages"`
-		Files    map[string]userFile `json:"files"`
-		Repos    []userRepoJSON      `json:"repos"`
-		Settings []userSetting       `json:"settings"`
+		Packages []userPackage        `json:"packages"`
+		Files    map[string]userFile  `json:"files"`
+		Fetch    map[string]userFetch `json:"fetch"`
+		Repos    []userRepoJSON       `json:"repos"`
+		Settings []userSetting        `json:"settings"`
 	}
 	if err := json.Unmarshal([]byte(userOut), &decoded); err != nil {
 		return fmt.Errorf("parse user config: %w", err)
@@ -222,6 +375,12 @@ func userApply(args []string) error {
 	uc := userConfig{Packages: decoded.Packages, Files: decoded.Files}
 	for _, repo := range decoded.Repos {
 		uc.Repos = append(uc.Repos, userRepo{name: repo.Name, repoType: repo.Type, mirror: repo.Mirror, branches: repo.Branches, src: repo.Src})
+	}
+	// fetches resolve BEFORE staging: link and fetch: src entries read the
+	// fetched trees (userconf.lua validated that every reference names a
+	// declared entry).
+	if err := resolveUserFetches(home, decoded.Fetch); err != nil {
+		return err
 	}
 
 	tmp, err := os.MkdirTemp("", "kodos-user-apply-")
@@ -366,45 +525,9 @@ func userApply(args []string) error {
 	}
 	// rels are the farm-relative paths from the config (the Lua table keys
 	// are just names); sorted for deterministic stamp/REFUSED order.
-	byPath := make(map[string]userFile, len(uc.Files))
-	rels := make([]string, 0, len(uc.Files))
-	for _, f := range uc.Files {
-		byPath[f.Path] = f
-		rels = append(rels, f.Path)
-	}
-	sort.Strings(rels)
-	for i := 1; i < len(rels); i++ {
-		if rels[i] == rels[i-1] {
-			return fmt.Errorf("files: two entries claim the same path %q (winner would be arbitrary)", rels[i])
-		}
-	}
-	for _, rel := range rels {
-		f := byPath[rel]
-		if rel == "" {
-			return fmt.Errorf("files: empty path")
-		}
-		mode := os.FileMode(0644)
-		if f.Mode != "" {
-			m, err := strconv.ParseInt(f.Mode, 8, 32) // "0600" is a valid base-8 literal
-			if err != nil {
-				return fmt.Errorf("file %s: bad mode %q (octal string, e.g. \"0600\")", rel, f.Mode)
-			}
-			if m < 0 || m > 0o7777 {
-				return fmt.Errorf("file %s: mode %q out of range (octal 0..7777)", rel, f.Mode)
-			}
-			mode = os.FileMode(m)
-		}
-		path := filepath.Join(stageDir, "home", rel)
-		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-			return err
-		}
-		data, err := userFileContent(f)
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(path, data, os.FileMode(mode)); err != nil {
-			return err
-		}
+	rels, err := stageUserFiles(uc.Files, stageDir, home)
+	if err != nil {
+		return err
 	}
 
 	if err := stampUserUsr(stageDir, userStore, pins); err != nil {

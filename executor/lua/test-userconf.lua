@@ -84,7 +84,7 @@ assert(out:find('"content": "AQL/"', 1, true), "files src not base64-encoded")
 assert(out:find('"encoding": "base64"', 1, true), "base64 encoding tag not emitted")
 
 must_fail("{}", [[{ files = { bad = { path = ".x", content = "y", src = "blob.bin" } } }]],
-    "SCHEMA ERROR: $.files.bad: must set exactly one of content or src")
+    "SCHEMA ERROR: $.files.bad: must set exactly one of content, src or link")
 assert(not out:find('"path": ".old"', 1, true), "user file did not replace colliding seed file")
 
 must_fail("{}", [[{ repos = { base = { type = "apk", mirror = "https://user" } } }]],
@@ -182,6 +182,45 @@ must_fail([[{ users = { alice = { environment = {
   config = { nope = { x = 1 } }
 } } } }]], nil,
     "USER ERROR: no settings writer: nope (registered: dconf, git)")
+
+-- fetch + link (#fetch): fetched repos are declared as pure data; the triple
+-- gains a fetch map the Go side resolves, and link is a third file kind that
+-- passes through untouched (Go stages it as a symlink into the fetch tree)
+out = run([[{ users = { alice = { environment = {
+  fetch = { dotconfig = { type = "git", url = "https://example.org/dotconfig.git",
+    ref = "main" } },
+  files = { zshrc = { path = ".zshrc", link = "fetch:dotconfig/zsh/.zshrc" } }
+} } } }]], nil)
+assert(out:find('"fetch"', 1, true) and out:find('dotconfig.git', 1, true),
+    "seed fetch entry not emitted in the triple")
+assert(out:find('"link": "fetch:dotconfig/zsh/.zshrc"', 1, true), "link entry not passed through")
+assert(out:find('"content"', 1, true) == nil, "link entry gained a content payload")
+
+-- user configs declare fetch too (merged per name like files), and fetch:
+-- src entries are NOT inlined here (the fetch tree does not exist until Go
+-- resolves it) — src passes through for the Go staging to read
+out = run("{}", [[{
+  fetch = { dotconfig = { type = "git", url = "https://example.org/d.git" } },
+  files = { cp = { path = ".cp", src = "fetch:dotconfig/zsh/.zshrc" } }
+}]])
+assert(out:find('"src": "fetch:dotconfig/zsh/.zshrc"', 1, true),
+    "fetch: src was inlined (Go must resolve it at staging)")
+
+must_fail("{}", [[{ files = { l = { path = ".l", link = "fetch:nope/x" } } }]],
+    "SCHEMA ERROR: $.files.l.link: references undeclared fetch: nope")
+must_fail("{}", [[{ files = { l = { path = ".l", src = "fetch:nope/x" } } }]],
+    "SCHEMA ERROR: $.files.l.src: references undeclared fetch: nope")
+must_fail("{}", [[{ files = { l = { path = ".l", link = "relative/target" } } }]],
+    "SCHEMA ERROR: $.files.l.link: must be a fetch: reference (fetch:<name>/<path>)")
+must_fail("{}", [[{ fetch = { r = { type = "git", url = "https://example.org/x" } },
+  files = { l = { path = ".l", content = "c", link = "fetch:r/x" } } }]],
+    "SCHEMA ERROR: $.files.l: must set exactly one of content, src or link")
+must_fail("{}", [[{ fetch = { x = { type = "svn", url = "https://example.org/x" } } }]],
+    "SCHEMA ERROR: $.fetch.x.type: must be one of: git")
+must_fail("{}", [[{ fetch = { x = { type = "git" } } }]],
+    "SCHEMA ERROR: $.fetch.x.url: missing required field")
+must_fail("{}", [[{ fetch = { ["ba/d"] = { type = "git", url = "https://example.org/x" } } }]],
+    "SCHEMA ERROR: $.fetch.ba/d: name must be a simple directory name")
 
 -- The DOCUMENTED local user config (root README.md points here) must really
 -- merge and validate: docs and example stay alive together or this fails.

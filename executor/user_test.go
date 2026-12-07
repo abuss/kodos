@@ -2061,3 +2061,125 @@ func TestRunUserSettings(t *testing.T) {
 		t.Error("settings argv reached a shell — must be exec-only")
 	}
 }
+
+// fetch (#fetch): declared repos materialize under ~/.kodos/fetch before
+// file staging. First clone failure is fatal (link entries could not stage);
+// refreshing an existing clone is tolerant, an offline apply keeps the last
+// fetched content.
+func TestUserFetchGit(t *testing.T) {
+	src := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	run("init", "-q", "-b", "main", src)
+	run("-C", src, "config", "user.email", "t@example.com")
+	run("-C", src, "config", "user.name", "tester")
+	if err := os.WriteFile(filepath.Join(src, "f.txt"), []byte("one\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	run("-C", src, "add", "f.txt")
+	run("-C", src, "commit", "-q", "-m", "one")
+
+	home := t.TempDir()
+	fetches := map[string]userFetch{"dotconfig": {Type: "git", URL: "file://" + src, Ref: "main"}}
+	if err := resolveUserFetches(home, fetches); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(home, ".kodos", "fetch", "dotconfig", "f.txt"))
+	if err != nil || string(got) != "one\n" {
+		t.Fatalf("clone content = %q, err %v", got, err)
+	}
+
+	// re-apply with an upstream change: the existing clone refreshes
+	if err := os.WriteFile(filepath.Join(src, "f.txt"), []byte("two\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	run("-C", src, "commit", "-q", "-am", "two")
+	if err := resolveUserFetches(home, fetches); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(home, ".kodos", "fetch", "dotconfig", "f.txt")); err != nil || string(got) != "two\n" {
+		t.Fatalf("after refresh content = %q, err %v", got, err)
+	}
+
+	// broken remote over an existing clone: tolerant, old content survives
+	if err := resolveUserFetches(home, map[string]userFetch{
+		"dotconfig": {Type: "git", URL: "file:///nonexistent-repo", Ref: "main"},
+	}); err != nil {
+		t.Fatalf("offline refresh must not fail the apply: %v", err)
+	}
+
+	// first-clone failure is honestly fatal
+	if err := resolveUserFetches(home, map[string]userFetch{
+		"gone": {Type: "git", URL: "file:///nonexistent-repo"},
+	}); err == nil {
+		t.Fatal("first clone failure must fail the apply")
+	}
+}
+
+// link entries stage as symlinks INSIDE the generation (the farm link then
+// chains through), and fetch: src entries are read from the fetch tree at
+// staging time (userconf.lua deliberately leaves them unresolved).
+func TestStageUserFilesLinkAndFetchSrc(t *testing.T) {
+	home := t.TempDir()
+	fetchRoot := filepath.Join(home, ".kodos", "fetch")
+	if err := os.MkdirAll(filepath.Join(fetchRoot, "repo", "sub"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(fetchRoot, "repo", "sub")
+	if err := os.WriteFile(filepath.Join(target, "file"), []byte("fetched\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	rels, err := stageUserFiles(map[string]userFile{
+		"tree":  {Path: ".config/nvim", Link: "fetch:repo/sub"},
+		"link":  {Path: ".link", Link: "fetch:repo/sub/file"},
+		"copy":  {Path: ".copy", Src: "fetch:repo/sub/file"},
+		"plain": {Path: ".plain", Content: "hi"},
+	}, home, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(rels, ",") != ".config/nvim,.copy,.link,.plain" {
+		t.Fatalf("rels = %v", rels)
+	}
+	genHome := filepath.Join(home, "home")
+	fi, err := os.Lstat(filepath.Join(genHome, ".config", "nvim"))
+	if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("tree link entry is not a symlink: %v %v", fi, err)
+	}
+	if tgt, _ := os.Readlink(filepath.Join(genHome, ".config", "nvim")); tgt != target {
+		t.Errorf("tree link target = %q, want %q", tgt, target)
+	}
+	for _, rel := range []string{".link", ".copy"} {
+		if b, err := os.ReadFile(filepath.Join(genHome, rel)); err != nil || string(b) != "fetched\n" {
+			t.Errorf("%s through chain: %q, err %v", rel, b, err)
+		}
+	}
+	if fi, err := os.Lstat(filepath.Join(genHome, ".copy")); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+		t.Errorf("fetch: src entry must stage as a real file: %v %v", fi, err)
+	}
+
+	cases := map[string]map[string]userFile{
+		"missing target":      {".x": {Path: ".x", Link: "fetch:repo/nope"}},
+		"escaping target":     {".x": {Path: ".x", Link: "fetch:repo/../../escape"}},
+		"non-fetch link":      {".x": {Path: ".x", Link: "/absolute/target"}},
+		"non-fetch fetch-src": {".x": {Path: ".x", Src: "fetch-nope/x"}},
+	}
+	for label, files := range cases {
+		dir := t.TempDir()
+		if _, err := stageUserFiles(files, dir, home); err == nil {
+			t.Errorf("%s must be rejected", label)
+		}
+	}
+
+	dir := t.TempDir()
+	if _, err := stageUserFiles(map[string]userFile{
+		"a": {Path: ".p", Content: "1"}, "b": {Path: ".p", Content: "2"},
+	}, dir, home); err == nil {
+		t.Error("two entries claiming the same path must error")
+	}
+}

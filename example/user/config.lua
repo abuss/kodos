@@ -5,10 +5,13 @@
 --   * packages merge additively (seed first, yours appended; on a name
 --     collision YOUR entry wins, e.g. to change a pin),
 --   * files merge per key,
+--   * fetch entries merge per name (repos downloaded under ~/.kodos/fetch
+--     before file staging; files reference them with fetch: references),
 --   * repos are append-only: system repo names cannot be redefined, and a
 --     remote user repo (mirror/branches) is refused until it gets a src dir.
--- Only packages, files and repos are accepted here — anything else is a
--- loud schema error. The base()/aur()/flatpak() prelude helpers work here.
+-- Only packages, files, fetch and repos are accepted here — anything else
+-- is a loud schema error. The base()/aur()/flatpak() prelude helpers work
+-- here.
 -- Note: kodos user apply refuses root; it stamps generations into ~/.kodos
 -- with a private store at ~/.cache/kodos/store.
 return {
@@ -28,6 +31,17 @@ return {
             path = ".profile",
             content = '. "$HOME/.kodos/environment"\n',
         },
+        -- three file kinds: content (inline), src (a file read at apply
+        -- time; a fetch: src reads from a fetched repo) and link (a
+        -- symlink into a fetched repo — what stow used to deploy).
+        shellrc = { path = ".shellrc", src = "fetch:dotfiles/zsh/.zshrc" },
+        nvim = { path = ".config/nvim", link = "fetch:dotfiles/neovim/.config/nvim" },
+    },
+    fetch = {
+        -- downloaded (git clone / pull) into ~/.kodos/fetch/<name> before
+        -- file staging; ref is a branch name.
+        dotfiles = { type = "git",
+            url = "https://github.com/abuss/dotconfig.git", ref = "main" },
     },
     repos = {
         -- append-only: system repo names cannot be redefined. Local dir-

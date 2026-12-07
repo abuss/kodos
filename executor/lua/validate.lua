@@ -98,6 +98,15 @@ end
 local strlist = { array_of = "string" }
 local tagged_list = { array_of = "tagged" }
 
+-- fetch entries: repos downloaded to ~/.kodos/fetch/<name> before user file
+-- staging; files entries then reference them with the fetch: prefix (link
+-- kind or src). git is the only transport (archive+sha when someone needs it).
+local fetch_spec = { record = {
+    type = { enum = { "git" } },
+    url = "string",
+    ref = { optional = "string" },   -- branch name; existing clones keep their branch
+} }
+
 -- system services: enable required (NixOS-style); connections is the
 -- networking section (see conn_spec); anything not a known key is a
 -- settings value and must be scalar (the settings writer's problem).
@@ -206,12 +215,14 @@ M.schema = {
                 packages = { optional = tagged_list },
                 config = { optional = "any" },   -- free-form per-writer
                 dotfiles = { optional = "any" },
+                fetch = { optional = { dict_of = fetch_spec } },
                 -- home-layer files seed (consumed by userconf): $HOME-relative
                 -- paths only; the guards run below via validateUser
                 files = { optional = { dict_of = { record = {
                     path = "string",
                     content = { optional = "string" },
                     src = { optional = "string" },
+                    link = { optional = "string" },
                     mode = { optional = "string" },
                 } } } },
                 services = { optional = { dict_of = { record = {
@@ -261,6 +272,7 @@ function M.validateUser(env)
         path = "string",
         content = { optional = "string" },
         src = { optional = "string" },
+        link = { optional = "string" },
         mode = { optional = "string" },
     } }
     local schema = { record = {
@@ -268,16 +280,45 @@ function M.validateUser(env)
         files = { optional = { dict_of = file_spec } },
         repos = { optional = { dict_of = repo_spec } },
         config = { optional = "any" },   -- namespaces checked by settings dispatch
+        fetch = { optional = { dict_of = fetch_spec } },
     } }
     local errs = {}
     check(env, schema, "$", errs)
 
+    -- fetch names become directory components under ~/.kodos/fetch, so they
+    -- must stay simple single-path-segment names
+    for name in pairs(env.fetch or {}) do
+        if not tostring(name):match("^[A-Za-z0-9][A-Za-z0-9._-]*$") then
+            errs[#errs + 1] = "$.fetch." .. name .. ": name must be a simple directory name"
+        end
+    end
+
     for name, f in pairs(env.files or {}) do
         if type(f) == "table" and type(f.path) == "string" then
-            if (f.content == nil) == (f.src == nil) then
-                errs[#errs + 1] = "$.files." .. name
-                    .. ": must set exactly one of content or src"
+            local kinds = 0
+            for _, k in ipairs({ "content", "src", "link" }) do
+                if f[k] ~= nil then kinds = kinds + 1 end
             end
+            if kinds ~= 1 then
+                errs[#errs + 1] = "$.files." .. name
+                    .. ": must set exactly one of content, src or link"
+            end
+            -- fetch: references (link kind always, src optionally) must name
+            -- a declared fetch entry; the Go side resolves them at staging
+            local function check_ref(key)
+                local value = f[key]
+                if type(value) ~= "string" then return end
+                local ref, rest = value:match("^fetch:([^/]+)/(.+)$")
+                if key == "link" and not ref then
+                    errs[#errs + 1] = "$.files." .. name .. "." .. key
+                        .. ": must be a fetch: reference (fetch:<name>/<path>)"
+                elseif ref and not (env.fetch or {})[ref] then
+                    errs[#errs + 1] = "$.files." .. name .. "." .. key
+                        .. ": references undeclared fetch: " .. ref
+                end
+            end
+            check_ref("link")
+            check_ref("src")
             local path = f.path
             local escaped = path:sub(1, 1) == "/"
             for segment in path:gmatch("[^/]+") do
@@ -356,9 +397,9 @@ function M.validate(conf)
         -- home-layer file seeds carry the user-config guards ($HOME-relative,
         -- no escape, reserved paths, content XOR src): reuse validateUser and
         -- re-root its error paths at the user entry
-        local ufiles = (u.environment or {}).files
-        if ufiles then
-            for _, e in ipairs(M.validateUser({ files = ufiles })) do
+        local uenv = u.environment or {}
+        if uenv.files or uenv.fetch then
+            for _, e in ipairs(M.validateUser({ files = uenv.files, fetch = uenv.fetch })) do
                 errs[#errs + 1] = "$.users." .. uname .. ".environment." .. e:sub(3)
             end
         end
