@@ -93,7 +93,8 @@ layer). Check every time:
   record the build host's modules, not the target's. The larger initramfs is
   intentional.
 - Passwords are never stored in the config. They are prompted at install time
-  into a 0600 secrets sidecar, or shipped as `/root/kodos/config/secrets.json`
+  into a 0600 secrets sidecar (written next to the config the install uses),
+  or shipped as `/root/kodos/config/secrets.json`
   with `{"users.root.hashed_password": "...", "users.abuss.hashed_password":
   "..."}` keys. Leaving a password empty leaves that account **locked**, not
   passwordless.
