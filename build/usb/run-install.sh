@@ -120,10 +120,12 @@ if [ -n "$IS_ARCH" ]; then
     fi
 fi
 
-# ---- secrets: shipped payload file, else prompt for root + install user ----
-# written next to the config; kodos install reads <config dir>/secrets.json
-# automatically and stages it into the target itself.
-SECRETS=$PAYLOAD/config/secrets.json
+# ---- secrets: shipped sidecar, else prompt for root + install user ----
+# written NEXT TO THE CONFIG kodos reads (its config dir), and kodos install
+# stages it into the target itself. A --config outside the payload must
+# carry its sidecar with it (odin 2026-12-07: the payload-dir path left the
+# prompted passwords where kodos never looked).
+SECRETS=$(dirname "$CFG")/secrets.json
 if [ ! -f "$SECRETS" ] && [ -z "$DRY" ]; then
     command -v openssl >/dev/null || {
         echo "ERROR: no $SECRETS and no openssl to hash passwords."; exit 1; }

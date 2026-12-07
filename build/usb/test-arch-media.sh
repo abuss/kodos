@@ -61,6 +61,22 @@ printf '%s\n' "$CFGOUT" | grep -q -- "--config $CFGTEST/config/staged-machine.lu
     printf '%s\n' "$CFGOUT" | tail -5
     exit 1
 }
+# the prompted secrets.json must land NEXT TO THE CONFIG kodos reads, not in
+# the payload config dir (odin 2026-12-07: --config /root/eszkoz/odin.lua
+# prompted for passwords but wrote the sidecar into /root/kodos/config,
+# where kodos install never read it: accounts ended up with no password).
+mkdir -p "$CFGTEST/eszkoz"
+cp "$CFGTEST/config/odin.lua" "$CFGTEST/eszkoz/odin.lua"
+printf '\n\n' | SKIP_SSHD=1 sh "$CFGTEST/run-install.sh" --yes \
+    --config "$CFGTEST/eszkoz/odin.lua" >/dev/null 2>&1 || true
+[ -f "$CFGTEST/eszkoz/secrets.json" ] || {
+    echo "FAIL: secrets.json not written next to the --config file"
+    exit 1
+}
+if [ -f "$CFGTEST/config/secrets.json" ]; then
+    echo "FAIL: secrets.json still written into the payload config dir"
+    exit 1
+fi
 
 if ARCH_DESC_DIR= PACMAN_BIN=/nonexistent STAGE_ONLY=1 OUT="$STAGE" \
         sh "$REPO/build/usb/mkinstall-usb.sh" arch \
