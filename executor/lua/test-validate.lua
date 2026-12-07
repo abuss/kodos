@@ -181,6 +181,54 @@ assert(has("$.users.abuss.environment.files.bad.path: must stay inside $HOME"),
 assert(has("$.users.abuss.environment.files.up.path: must stay inside $HOME"),
        "escaping environment.files path not rejected")
 
+-- environment.fetch + files.link: dotfile trees come from fetched repos;
+-- link is a third file kind (XOR with content/src) and every fetch:
+-- reference (link or src) must name a declared fetch entry
+has = scratch_layer("_scratch_v10d.lua", [[
+return { users = { abuss = { environment = {
+    fetch = { dotconfig = { type = "git", url = "https://example.org/dotconfig.git",
+        ref = "main" } },
+    files = {
+        zshrc = { path = ".zshrc", link = "fetch:dotconfig/zsh/.zshrc" },
+        nvim = { path = ".config/nvim", link = "fetch:dotconfig/neovim/.config/nvim" },
+        copied = { path = ".copied", src = "fetch:dotconfig/zsh/.zshrc" },
+        plain = { path = ".plain", link = "relative/target" },
+        undecl = { path = ".u", link = "fetch:nope/some/file" },
+        srcundecl = { path = ".s", src = "fetch:nope/some/file" },
+        triple = { path = ".t", content = "c", link = "fetch:dotconfig/a" },
+    } } } } }
+]])
+assert(not has("$.users.abuss.environment.files.zshrc"), "valid link entry rejected")
+assert(not has("$.users.abuss.environment.files.nvim"), "valid tree link entry rejected")
+assert(not has("$.users.abuss.environment.files.copied"), "valid fetch: src entry rejected")
+assert(has("$.users.abuss.environment.files.plain.link: must be a fetch: reference"),
+       "non-fetch: link not rejected")
+assert(has("$.users.abuss.environment.files.undecl.link: references undeclared fetch: nope"),
+       "link to undeclared fetch not rejected")
+assert(has("$.users.abuss.environment.files.srcundecl.src: references undeclared fetch: nope"),
+       "src to undeclared fetch not rejected")
+assert(has("$.users.abuss.environment.files.triple: must set exactly one of content, src or link"),
+       "content+link not rejected")
+
+-- fetch entry shape: git is the only type, url required, ref optional;
+-- names become directory components under ~/.kodos/fetch, so they stay simple
+has = scratch_layer("_scratch_v10e.lua", [[
+return { users = { abuss = { environment = {
+    fetch = {
+        ok = { type = "git", url = "https://example.org/x.git" },
+        nourl = { type = "git" },
+        badtype = { type = "svn", url = "https://example.org/x" },
+        ["na/me"] = { type = "git", url = "https://example.org/x" },
+    } } } } }
+]])
+assert(not has("$.users.abuss.environment.fetch.ok"), "valid fetch entry rejected")
+assert(has("$.users.abuss.environment.fetch.nourl.url: missing required field"),
+       "fetch without url not rejected")
+assert(has("$.users.abuss.environment.fetch.badtype.type: must be one of: git"),
+       "non-git fetch type not rejected")
+assert(has("$.users.abuss.environment.fetch.na/me: name must be a simple directory name"),
+       "fetch name with a slash not rejected")
+
 -- Test: locale.extra as optional list
 has = scratch_layer("_scratch_v11.lua", [[
 return {

@@ -8,7 +8,9 @@ Two standalone configs of the same host, current dialect:
 
 Shared parts: `modules/` (users, services, filesystems),
 `packages/all-packages.lua` (distro-neutral canonical names), `home.lua`
-(abuss user environment; `aur()` entries act only on the Arch backend).
+(abuss user environment; `aur()` entries act only on the Arch backend;
+dotfiles = `fetch` of github.com/abuss/dotconfig + one `files.link`
+entry per stow package — no stow in the core).
 
 ```
 kodos install --config hosts/new/eszkoz/alpine.lua --dry-run --device /dev/nvme0n1

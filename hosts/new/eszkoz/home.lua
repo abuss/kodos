@@ -4,7 +4,7 @@
 -- dconf dict (gnome.lua) lands in config.dconf (kodos user apply runs the
 -- gsettings/git writers). WhiteSur theme builders dropped: theme CONTENT is
 -- dotfiles territory, theme SELECTION is a dconf setting. dotfile_manager ->
--- dotfiles (same shape).
+-- fetch(dotconfig) + files.link entries (the stow deploy, as data).
 -- aur() entries act only on the Arch backend (AUR is user-level only there);
 -- Alpine ignores them silently.
 local k = require("kodos")
@@ -127,11 +127,36 @@ return {
 ]],
             mode = "0600",
         },
+
+        -- Dotfiles from the fetched repo: link entries deploy the fetched
+        -- trees as symlinks (what stow --restow did by hand). The repo is a
+        -- stow-package layout — pkg/<tree> maps under $HOME — so each entry
+        -- is one stow package's target: whole config TREES for the tools,
+        -- plain files for the shell. Editing a linked file edits the repo
+        -- checkout directly (git status shows it), exactly like stow.
+        -- background/face (dropped as "unmanaged" in the first port) are
+        -- covered too: the dconf picture_uri below points at .config/background.
+        zshrc = { path = ".zshrc", link = "fetch:dotconfig/zsh/.zshrc" },
+        p10k = { path = ".p10k.zsh", link = "fetch:dotconfig/zsh/.p10k.zsh" },
+        dir_colors = { path = ".dir_colors", link = "fetch:dotconfig/home/.dir_colors" },
+        face = { path = ".face", link = "fetch:dotconfig/home/.face" },
+        background = { path = ".config/background",
+            link = "fetch:dotconfig/home/.config/background" },
+        starship = { path = ".config/starship.toml",
+            link = "fetch:dotconfig/starship/.config/starship.toml" },
+        emacs = { path = ".config/emacs", link = "fetch:dotconfig/emacs/.config/emacs" },
+        ghostty = { path = ".config/ghostty", link = "fetch:dotconfig/ghostty/.config/ghostty" },
+        helix = { path = ".config/helix", link = "fetch:dotconfig/helix/.config/helix" },
+        mc = { path = ".config/mc", link = "fetch:dotconfig/mc/.config/mc" },
+        nvim = { path = ".config/nvim", link = "fetch:dotconfig/neovim/.config/nvim" },
     },
 
-    dotfiles = { -- old configs.stow(...)
-        source_dir = "~/.dotfiles",
-        deploy_tool = "stow",
-        repo_url = "http://git.homecloud.lan/abuss/dotconfig.git",
+    -- fetched repos, resolved by user apply into ~/.kodos/fetch BEFORE file
+    -- staging; the link entries above reference them (fetch:<name>/<path>).
+    -- ref = branch name. stow is gone from the core: anyone wanting it
+    -- registers their own settings handler (see settings.lua header recipe).
+    fetch = {
+        dotconfig = { type = "git",
+            url = "https://github.com/abuss/dotconfig.git", ref = "main" },
     },
 }

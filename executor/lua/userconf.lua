@@ -61,6 +61,14 @@ merged.files = {}
 for k, v in pairs(seed.files or {}) do merged.files[k] = v end
 for k, v in pairs(user.files or {}) do merged.files[k] = v end
 
+-- fetch: repos downloaded to ~/.kodos/fetch before file staging (the Go
+-- side resolves the map after this script runs); files reference them via
+-- the fetch: prefix. Merged per name like files: the user's entry wholly
+-- replaces the seed's.
+merged.fetch = {}
+for k, v in pairs(seed.fetch or {}) do merged.fetch[k] = v end
+for k, v in pairs(user.fetch or {}) do merged.fetch[k] = v end
+
 -- config: namespace-keyed settings source (dconf, git, ...). Namespaces
 -- merge per KEY like files: the user's namespace subtree wholly replaces the
 -- seed's. Consumed here via the settings registry (services/dotfiles stay
@@ -129,7 +137,8 @@ end
 -- schema and its extra keys are simply not ours).
 local errs = {}
 for k in pairs(user) do
-    if k ~= "packages" and k ~= "files" and k ~= "repos" and k ~= "config" then
+    if k ~= "packages" and k ~= "files" and k ~= "repos" and k ~= "config"
+        and k ~= "fetch" then
         errs[#errs + 1] = "$." .. k .. ": unknown key (typo?)"
     end
 end
@@ -137,6 +146,7 @@ local validation = { packages = merged.packages }
 if next(merged.files) ~= nil then validation.files = merged.files end
 if next(merged.repos) ~= nil then validation.repos = merged.repos end
 if next(merged.config) ~= nil then validation.config = merged.config end
+if next(merged.fetch) ~= nil then validation.fetch = merged.fetch end
 for _, e in ipairs(validate.validateUser(validation)) do errs[#errs + 1] = e end
 if #errs > 0 then
     for _, e in ipairs(errs) do io.stderr:write("SCHEMA ERROR: " .. e .. "\n") end
@@ -147,11 +157,14 @@ end
 -- handoff to the Go side is text-only). src was declared relative to the
 -- config that owns it; merged.files holds references into these tables, so
 -- mutating entries here updates the merged view. Runs AFTER validation:
--- the src/content XOR and type checks must see the raw entry first.
+-- the src/content/link XOR and type checks must see the raw entry first.
+-- fetch: prefixed srcs are NOT inlined here (the fetch tree does not exist
+-- until the Go side resolves it) — they pass through for Go staging.
 local function inline_src(files, cfg_path)
     local cdir = cfg_path ~= "" and (cfg_path:match("^(.*)/[^/]+$") or ".")
     for name, f in pairs(files or {}) do
-        if type(f) == "table" and type(f.src) == "string" then
+        if type(f) == "table" and type(f.src) == "string"
+            and f.src:sub(1, 6) ~= "fetch:" then
             local p = f.src
             if p:sub(1, 1) ~= "/" then
                 p = (cdir or ".") .. "/" .. p
@@ -202,6 +215,7 @@ print(json.encode({
     -- empty Lua tables encode as [] not {}: the Go decoder wants a map,
     -- so omit the key entirely when there are no files.
     files = next(merged.files) ~= nil and merged.files or nil,
+    fetch = next(merged.fetch) ~= nil and merged.fetch or nil,
     repos = repos,
     settings = #acts_or_err > 0 and acts_or_err or nil,
 }))
