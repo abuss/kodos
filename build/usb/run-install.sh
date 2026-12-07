@@ -16,29 +16,41 @@
 #   vi /root/kodos/config/*-machine.lua   # the /dev/... disk line (lsblk)
 #   sh /root/kodos/run-install.sh --dry-run
 #   sh /root/kodos/run-install.sh
+#   sh /root/kodos/run-install.sh --config config/odin.lua   # host config
+# (any name; without --config the staged config/*-machine.lua is used)
 set -eu
 
 PAYLOAD=$(cd "$(dirname "$0")" && pwd)
 KODOS=$PAYLOAD/bin/kodos
-CFG=$(ls "$PAYLOAD"/config/*-machine.lua 2>/dev/null | head -1)
-IS_ARCH=""
-case ${CFG##*/} in arch-*) IS_ARCH=1 ;; esac
 
-[ -x "$KODOS" ] || { echo "ERROR: no $KODOS (payload copied wrong?)"; exit 1; }
-[ -f "$CFG" ] || { echo "ERROR: no config/*-machine.lua in $PAYLOAD"; exit 1; }
-command -v blkid >/dev/null || { echo "ERROR: blkid missing (util-linux); boot the ALPINE standard stick, not some other stick"; exit 1; }
-
+# Flags the launcher itself needs: --config FILE overrides the staged
+# config/*-machine.lua default (any name, e.g. config/odin.lua), --device
+# feeds the self-stick guard below, --dry-run silences host apk installs.
+CFG=""
 DRY=""
-for a in "$@"; do [ "$a" = "--dry-run" ] && DRY=1; done
-
-# refuse to install onto the stick we are running from (dry-run too: it is
-# a config mistake worth catching early)
 DEVQ=""
 prev=""
 for a in "$@"; do
+    [ "$a" = "--dry-run" ] && DRY=1
+    [ "$prev" = "--config" ] && CFG=$a
     [ "$prev" = "--device" ] && DEVQ=$a
     prev=$a
 done
+[ -n "$CFG" ] || CFG=$(ls "$PAYLOAD"/config/*-machine.lua 2>/dev/null | head -1)
+
+[ -x "$KODOS" ] || { echo "ERROR: no $KODOS (payload copied wrong?)"; exit 1; }
+[ -f "$CFG" ] || { echo "ERROR: no --config FILE and no config/*-machine.lua in $PAYLOAD"; exit 1; }
+command -v blkid >/dev/null || { echo "ERROR: blkid missing (util-linux); boot the ALPINE standard stick, not some other stick"; exit 1; }
+
+# Arch target gates (live btrfs driver, sshd): read the repos type from the
+# config, do NOT key on the file name (odin 2026-12-07: config/odin.lua
+# style names silently skipped these under the arch-* name gate).
+IS_ARCH=""
+if grep -q 'type *= *"arch"' "$CFG"; then IS_ARCH=1; fi
+
+# refuse to install onto the stick we are running from (dry-run too: it is
+# a config mistake worth catching early)
+[ -n "$DEVQ" ] || DEVQ=$(grep -o '"/dev/[a-z0-9/]*"' "$CFG" | head -1 | tr -d '"')
 [ -n "$DEVQ" ] || DEVQ=$(grep -o '"/dev/[a-z0-9/]*"' "$CFG" | head -1 | tr -d '"')
 if [ -n "$DEVQ" ]; then
     SRC=$(findmnt -n -o SOURCE "$PAYLOAD" 2>/dev/null || true)

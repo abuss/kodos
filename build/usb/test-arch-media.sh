@@ -32,6 +32,36 @@ grep -Fq 'install --config "$CFG" --binary "$KODOS"' "$REPO/build/usb/run-instal
     exit 1
 }
 
+# --config FILE: any host config name (module-based odin/eszkoz configs)
+# must be accepted and passed through; the config/*-machine.lua glob is
+# only the default, and the Arch gate reads the repos type, not the file
+# name (odin 2026-12-07: odin.lua-style names forced renames and silently
+# skipped the btrfs/live gates). Stub kodos: assert the exec receives the
+# custom path instead of a globbed default.
+CFGTEST=$TDIR/launcher-cfg-test
+rm -rf "$CFGTEST"
+mkdir -p "$CFGTEST/bin" "$CFGTEST/config"
+cp "$REPO/build/usb/run-install.sh" "$CFGTEST/"
+printf '#!/bin/sh\necho "KODOS-ARGS: $@"\n' > "$CFGTEST/bin/kodos"
+chmod +x "$CFGTEST/bin/kodos"
+printf 'return { repos = { base = { type = "arch", mirror = "x" } } }\n' \
+    > "$CFGTEST/config/odin.lua"
+CFGOUT=$(SKIP_SSHD=1 sh "$CFGTEST/run-install.sh" --dry-run \
+    --config "$CFGTEST/config/odin.lua" 2>&1) || true
+printf '%s\n' "$CFGOUT" | grep -q -- "--config $CFGTEST/config/odin.lua" || {
+    echo "FAIL: --config FILE not accepted/passed to kodos install"
+    printf '%s\n' "$CFGOUT" | tail -5
+    exit 1
+}
+# default stays: with no --config, the staged *-machine.lua is used
+cp "$CFGTEST/config/odin.lua" "$CFGTEST/config/staged-machine.lua"
+CFGOUT=$(SKIP_SSHD=1 sh "$CFGTEST/run-install.sh" --dry-run 2>&1) || true
+printf '%s\n' "$CFGOUT" | grep -q -- "--config $CFGTEST/config/staged-machine.lua" || {
+    echo "FAIL: default config/*-machine.lua no longer picked up"
+    printf '%s\n' "$CFGOUT" | tail -5
+    exit 1
+}
+
 if ARCH_DESC_DIR= PACMAN_BIN=/nonexistent STAGE_ONLY=1 OUT="$STAGE" \
         sh "$REPO/build/usb/mkinstall-usb.sh" arch \
         > "$TDIR/arch-stage-no-pacman.log" 2>&1; then
