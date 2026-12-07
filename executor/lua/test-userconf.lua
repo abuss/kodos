@@ -133,8 +133,16 @@ out = run([[{
 }]])
 assert(out:find('"name": "sl"', 1, true), "seed base packages lost from system-shape environment")
 assert(out:find('quickemu', 1, true), "aur seed package not carried into the merge")
-assert(not out:find('"config"', 1, true) and not out:find('"services"', 1, true)
-    and not out:find('"dotfiles"', 1, true), "system home-layer seed keys leaked into user profile")
+-- config is CONSUMED now: registered settings writers turn it into argv
+-- actions; only services/dotfiles stay inert system-home-layer keys. The
+-- git argv carries the word "config", so the leak check can no longer be a
+-- substring for it: assert what settings DOES carry, and services/dotfiles
+-- do not.
+assert(out:find('"settings"', 1, true), "seed config.git produced no settings")
+assert(out:find('"user.name"', 1, true) and out:find('"A"', 1, true),
+    "seed config.git not flattened into settings")
+assert(not out:find('"services"', 1, true) and not out:find('"dotfiles"', 1, true),
+    "system home-layer seed keys leaked into user profile")
 
 out = run([[{
   users = { alice = { environment = {
@@ -147,6 +155,33 @@ assert(out:find('only-aur', 1, true), "aur-only seed entry not carried into the 
 
 must_fail("{}", nil,
     "USER ERROR: no user config () and no users.alice.environment seed")
+
+-- settings handoff (#settings): environment.config namespaces dispatch to
+-- registered writers; the triple gains a settings array of argv actions.
+out = run([[{ users = { alice = { environment = {
+  config = {
+    dconf = { ["org.gnome.desktop.interface"] = { gtk_theme = "Colloid-Dark" } },
+  }
+} } } }]], [[{
+  config = { git = { user = { name = "User Override" } } }
+}]])
+assert(out:find('"writer": "dconf"', 1, true) and out:find('"writer": "git"', 1, true),
+    "seed dconf + user git namespaces produced no actions")
+assert(out:find('"gtk-theme"', 1, true) == nil and out:find('gtk_theme', 1, true),
+    "dconf key not passed through as authored")
+assert(out:find("'Colloid-Dark'", 1, true), "dconf string value not GVariant-quoted")
+
+-- no config anywhere: no settings key in the triple
+out = run([[{ users = { alice = { environment = {
+  packages = { { repo = "base", name = "git" } }
+} } } }]])
+assert(not out:find('"settings"', 1, true), "settings key emitted with no config")
+
+-- unknown config namespace: typo must be loud, not silently dropped
+must_fail([[{ users = { alice = { environment = {
+  config = { nope = { x = 1 } }
+} } } }]], nil,
+    "USER ERROR: no settings writer: nope (registered: dconf, git)")
 
 -- The DOCUMENTED local user config (root README.md points here) must really
 -- merge and validate: docs and example stay alive together or this fails.

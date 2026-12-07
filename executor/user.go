@@ -46,6 +46,50 @@ type userFile struct {
 	Encoding string `json:"encoding"` // "base64" for src entries; "" = literal
 }
 
+// userSetting is one settings action emitted by userconf.lua's settings
+// registry: a ready argv vector plus how to run it. The Go side never
+// interprets the tool, only the argv (see runUserSettings).
+type userSetting struct {
+	Writer   string   `json:"writer"`
+	Argv     []string `json:"argv"`
+	Tolerant bool     `json:"tolerant"`
+	Dbus     bool     `json:"dbus"`
+}
+
+// runUserSettings executes settings actions after the farm is active, so the
+// tools they call (git, gsettings) are already on PATH. Actions never go
+// through a shell: argv only, which is why GVariant values carrying quotes
+// and parens need no escaping anywhere. Dbus-backed actions need a session
+// bus; without one (plain ssh apply) each gets a private bus from
+// dbus-run-session, whose dconf-service flushes the user db on exit. Tolerant
+// actions (missing schema on a headless box, tool not installed) print SKIP
+// instead of failing the apply.
+func runUserSettings(settings []userSetting) error {
+	for _, s := range settings {
+		if len(s.Argv) == 0 {
+			return fmt.Errorf("settings %s: empty argv", s.Writer)
+		}
+		argv := s.Argv
+		if s.Dbus && os.Getenv("DBUS_SESSION_BUS_ADDRESS") == "" {
+			argv = append([]string{"dbus-run-session", "--"}, argv...)
+		}
+		out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput()
+		if err == nil {
+			continue
+		}
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = err.Error()
+		}
+		if s.Tolerant {
+			fmt.Printf("SKIP %s: %s: %s\n", s.Writer, s.Argv[0], msg)
+			continue
+		}
+		return fmt.Errorf("settings %s: %s: %s", s.Writer, strings.Join(s.Argv, " "), msg)
+	}
+	return nil
+}
+
 // userFileContent decodes a config file entry's payload. userconf.lua
 // base64-encodes `src` files (binary payloads cannot travel the JSON
 // handoff as raw bytes); everything else is literal text.
@@ -170,6 +214,7 @@ func userApply(args []string) error {
 		Packages []userPackage       `json:"packages"`
 		Files    map[string]userFile `json:"files"`
 		Repos    []userRepoJSON      `json:"repos"`
+		Settings []userSetting       `json:"settings"`
 	}
 	if err := json.Unmarshal([]byte(userOut), &decoded); err != nil {
 		return fmt.Errorf("parse user config: %w", err)
@@ -421,6 +466,13 @@ func userApply(args []string) error {
 		if err := userInstallFlatpak(remoteName, remoteURL, flatpakIDs); err != nil {
 			return err
 		}
+	}
+
+	// settings actions (config.dconf, config.git, ...): AFTER activation for
+	// the same reason as flatpak — the tools they run may have just arrived
+	// from the farm.
+	if err := runUserSettings(decoded.Settings); err != nil {
+		return err
 	}
 	fmt.Printf("generation %d active (%d packages)\n", n, len(pins))
 

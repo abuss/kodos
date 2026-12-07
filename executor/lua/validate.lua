@@ -267,6 +267,7 @@ function M.validateUser(env)
         packages = { optional = tagged_list },
         files = { optional = { dict_of = file_spec } },
         repos = { optional = { dict_of = repo_spec } },
+        config = { optional = "any" },   -- namespaces checked by settings dispatch
     } }
     local errs = {}
     check(env, schema, "$", errs)
