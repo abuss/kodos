@@ -4,6 +4,19 @@
 -- runs the argv vectors after farm activation (git/gsettings may come from
 -- the freshly activated profile), and the plan stays inspectable. Adding a
 -- tool = register a handler here; config keeps declaring data, never commands.
+--
+-- HOW TO REGISTER A WRITER (example: ssh config):
+--   1. handler(config_subtree) -> action list. One argv vector per setting,
+--      argv NOT a shell string (quoting stays the tool's problem); emit
+--      deterministic order (sort keys). error(msg, 0) for unrepresentable
+--      values — the message already carries the config.* path.
+--   2. Flags: tolerant = missing tool/schema is a printed SKIP, not a failed
+--      apply (true for anything a headless box lacks); dbus = needs a
+--      session bus (wrapped in dbus-run-session when applying without one).
+--   3. Register + test: M.register("ssh", ssh_handler), then extend
+--      test-settings.lua (typing, failures, order) — the suite is the
+--      contract. Config authors get the namespace for free: unknown
+--      namespaces are already rejected at userconf dispatch.
 local resolve = require("resolve")
 local is_array = resolve.is_array
 local M = {}

@@ -109,7 +109,9 @@ merges and validates it, so this cannot rot silently). Semantics:
 - `config` namespaces dispatch to registered settings writers (`dconf`
   → `gsettings set`, `git` → `git config --global`); the actions run as
   you AFTER the generation activates, and a missing tool or schema is a
-  printed `SKIP`, not a failure — the same config works headless,
+  printed `SKIP`, not a failure — the same config works headless. New
+  writers are registered in `executor/lua/settings.lua`; the recipe is
+  that file's header,
 - `kodos user apply` locks against the system repo indexes, fetches into
   `~/.cache/kodos/store`, stamps `~/.kodos/generation/N`, re-farms the
   home files, and writes `~/.kodos/environment` (source it from your
