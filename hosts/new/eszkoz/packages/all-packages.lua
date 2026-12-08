@@ -14,6 +14,9 @@ local all = {
                   "distrobox", "podman", "podman-compose", "podman-docker",
                   "qemu", "libvirt", "dnsmasq", "spice-gtk", "remmina",
                   "papers", "firefox", "openssh",
+                  -- sudo: users sit in wheel; without it there is no
+                  -- privilege path on the installed machine (odin 2026-12-07)
+                  "sudo",
                   "sane", "sane-airscan",
                   -- zsh: users.abuss.shell = /usr/bin/zsh must resolve from
                   -- system /usr at login, before any ~/.kodos farm exists
