@@ -137,6 +137,12 @@ return {
         -- background/face (dropped as "unmanaged" in the first port) are
         -- covered too: the dconf picture_uri below points at .config/background.
         zshrc = { path = ".zshrc", link = "fetch:dotconfig/zsh/.zshrc" },
+        -- farm bootstrap: zsh reads .zshenv on EVERY invocation (login,
+        -- interactive, scripts, ssh) — .profile is not read by zsh, so the
+        -- ~/.kodos/environment PATH export needs this hook or the farm is
+        -- invisible (odin 2026-12-07: starship installed, "not found").
+        zshenv = { path = ".zshenv",
+            content = '. "$HOME/.kodos/environment"\n' },
         p10k = { path = ".p10k.zsh", link = "fetch:dotconfig/zsh/.p10k.zsh" },
         dir_colors = { path = ".dir_colors", link = "fetch:dotconfig/home/.dir_colors" },
         face = { path = ".face", link = "fetch:dotconfig/home/.face" },
