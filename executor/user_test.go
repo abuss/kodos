@@ -1294,9 +1294,24 @@ func TestStampUserUsrMerge(t *testing.T) {
 	if err := os.Symlink("shared", filepath.Join(userStore, "aaa", "1.0", "usr", "bin", "lnk")); err != nil {
 		t.Fatal(err)
 	}
+	// Arch-style package: the real binary lives under usr/lib and the
+	// launcher is an ABSOLUTE in-package symlink (helix 25.07.1-2 ships
+	// exactly usr/bin/helix -> /usr/lib/helix/hx, #86), plus an absolute
+	// link to something no pinned package provides (system dependency)
+	put("helix", "25.07", "usr/lib/helix/hx", "ELF-standin\n")
+	hx := filepath.Join(userStore, "helix", "25.07", "usr", "bin")
+	if err := os.MkdirAll(hx, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/usr/lib/helix/hx", filepath.Join(hx, "helix")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/usr/share/never-pinned", filepath.Join(hx, "sysdep")); err != nil {
+		t.Fatal(err)
+	}
 
 	genDir := filepath.Join(tmp, "gen")
-	pins := map[string]pkgPin{"bbb": {Version: "2.0"}, "aaa": {Version: "1.0"}}
+	pins := map[string]pkgPin{"bbb": {Version: "2.0"}, "aaa": {Version: "1.0"}, "helix": {Version: "25.07"}}
 	out, err := runCaptured(t, func() error { return stampUserUsr(genDir, userStore, pins) })
 	if err != nil {
 		t.Fatalf("stampUserUsr: %v\n%s", err, out)
@@ -1336,6 +1351,21 @@ func TestStampUserUsrMerge(t *testing.T) {
 	// package-internal symlink recreated verbatim
 	if tgt, err := os.Readlink(filepath.Join(genDir, "usr", "bin", "lnk")); err != nil || tgt != "shared" {
 		t.Errorf("lnk -> %q, %v; want -> shared", tgt, err)
+	}
+	// #86: ABSOLUTE in-package symlink must be re-linked relative into the
+	// farm — a verbatim copy points at the (nonexistent) system path and
+	// dangles while its binary sits in the very same tree
+	tgt, err := os.Readlink(filepath.Join(genDir, "usr", "bin", "helix"))
+	if err != nil {
+		t.Errorf("usr/bin/helix missing: %v", err)
+	} else if filepath.IsAbs(tgt) {
+		t.Errorf("usr/bin/helix must be re-linked farm-relative, got absolute %q", tgt)
+	} else if st, err := os.Stat(filepath.Join(genDir, "usr", "bin", "helix")); err != nil || !st.Mode().IsRegular() {
+		t.Errorf("usr/bin/helix must resolve to the farm's own usr/lib/helix/hx: %v", err)
+	}
+	// absolute target NO pinned package provides stays verbatim (system dep)
+	if tgt, err := os.Readlink(filepath.Join(genDir, "usr", "bin", "sysdep")); err != nil || tgt != "/usr/share/never-pinned" {
+		t.Errorf("system-dep absolute link changed: %q, %v", tgt, err)
 	}
 	// shebang rewrite: profile provides python3 (rewritten through the alias,
 	// flags kept, exec bit kept); ruby it does not (left untouched)

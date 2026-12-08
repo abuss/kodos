@@ -895,6 +895,8 @@ func stampUserUsr(genDir, userStore string, pins map[string]pkgPin) error {
 	sort.Strings(names)
 	owner := make(map[string]string)
 	linkFails := 0
+	type absLink struct{ dst, tgt string }
+	var absLinks []absLink
 	for _, name := range names {
 		v := pins[name].Version
 		root := filepath.Join(userStore, name, v, "usr")
@@ -921,6 +923,10 @@ func stampUserUsr(genDir, userStore string, pins map[string]pkgPin) error {
 				if err != nil {
 					return err
 				}
+				if filepath.IsAbs(tgt) {
+					absLinks = append(absLinks, absLink{dst, tgt}) // resolved in pass 2, #86
+					return nil
+				}
 				return os.Symlink(tgt, dst) // relative targets resolve inside the tree
 			case fi.Mode()&os.ModeType != 0:
 				return nil // irregular file (fifo, device): package noise, skip
@@ -941,6 +947,27 @@ func stampUserUsr(genDir, userStore string, pins map[string]pkgPin) error {
 			}
 			return nil
 		}); err != nil {
+			return err
+		}
+	}
+	// Pass 2 (#86): absolute in-package symlinks (Arch ships e.g.
+	// usr/bin/helix -> /usr/lib/helix/hx). Copied verbatim they point at
+	// the SYSTEM path — dangling when the profile, not the system,
+	// installs the package — while the binary sits in this very farm.
+	// Only after every package is linked can we see whether the pinned
+	// set itself provides the target; if it does, relink farm-relative,
+	// otherwise keep the absolute target (a genuine system dependency).
+	for _, l := range absLinks {
+		tgt := l.tgt
+		if rest, ok := strings.CutPrefix(tgt, "/usr/"); ok {
+			farm := filepath.Join(genDir, "usr", rest)
+			if _, err := os.Lstat(farm); err == nil {
+				if rel, err := filepath.Rel(filepath.Dir(l.dst), farm); err == nil {
+					tgt = rel
+				}
+			}
+		}
+		if err := os.Symlink(tgt, l.dst); err != nil && !errors.Is(err, os.ErrExist) {
 			return err
 		}
 	}
