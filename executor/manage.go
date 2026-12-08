@@ -199,31 +199,64 @@ func statusTo(w io.Writer, chroot string) error {
 	return nil
 }
 
-// grubCfg reads the live ESP grub.cfg that install_bootloader rendered: the
-// first menu-entry title (status's boot-default line) and the timeout the
-// machine currently boots with. The timeout matters for rollback: without it
-// the op falls back to its own default (5) and silently rewrites the
-// machine's declared `set timeout=3|10`.
-func grubCfg(s *system) (title string, timeout int, hasTimeout bool, err error) {
-	b, err := os.ReadFile(s.chrootResolve(filepath.Join(s.chroot, "boot", "grub", "grub.cfg")))
-	if err != nil {
-		return "", 0, false, err
-	}
-	for _, line := range strings.Split(string(b), "\n") {
-		line = strings.TrimSpace(line)
-		if title == "" {
-			if rest, ok := strings.CutPrefix(line, "menuentry "); ok {
-				title = strings.TrimPrefix(strings.TrimSpace(rest), "'")
-				title = strings.TrimPrefix(title, `"`) // grub allows either quote style
-				if i := strings.IndexAny(title, `"'`); i > 0 {
-					title = title[:i]
+// bootCfg reads the live boot-manager config that install_bootloader
+// rendered: grub.cfg on a grub machine, or (systemd-boot, #78) loader.conf
+// plus its default entry file. It yields the boot-default entry title
+// (status's boot-default line) and the timeout the machine currently
+// boots with. The timeout matters for rollback: without it the op falls
+// back to its own default (5) and silently rewrites the machine's
+// declared timeout.
+func bootCfg(s *system) (title string, timeout int, hasTimeout bool, err error) {
+	if b, err := os.ReadFile(s.chrootResolve(filepath.Join(s.chroot, "boot", "grub", "grub.cfg"))); err == nil {
+		for _, line := range strings.Split(string(b), "\n") {
+			line = strings.TrimSpace(line)
+			if title == "" {
+				if rest, ok := strings.CutPrefix(line, "menuentry "); ok {
+					title = strings.TrimPrefix(strings.TrimSpace(rest), "'")
+					title = strings.TrimPrefix(title, `"`) // grub allows either quote style
+					if i := strings.IndexAny(title, `"'`); i > 0 {
+						title = title[:i]
+					}
+				}
+			}
+			if !hasTimeout {
+				if rest, ok := strings.CutPrefix(line, "set timeout="); ok {
+					if n, convErr := strconv.Atoi(rest); convErr == nil {
+						timeout, hasTimeout = n, true
+					}
 				}
 			}
 		}
+		return title, timeout, hasTimeout, nil
+	}
+	// no grub.cfg: try the systemd-boot loader config
+	lc, err := os.ReadFile(s.chrootResolve(filepath.Join(s.chroot, "boot", "loader", "loader.conf")))
+	if err != nil {
+		return "", 0, false, err
+	}
+	def := ""
+	for _, line := range strings.Split(string(lc), "\n") {
+		line = strings.TrimSpace(line)
 		if !hasTimeout {
-			if rest, ok := strings.CutPrefix(line, "set timeout="); ok {
+			if rest, ok := strings.CutPrefix(line, "timeout="); ok {
 				if n, convErr := strconv.Atoi(rest); convErr == nil {
 					timeout, hasTimeout = n, true
+				}
+			}
+		}
+		if rest, ok := strings.CutPrefix(line, "default="); ok {
+			def = strings.TrimSpace(rest)
+		}
+	}
+	if def != "" {
+		// default= may name a pattern or "+"; only the literal file we
+		// render (kodos-gN.conf) yields a title — title-less is honest
+		if eb, err := os.ReadFile(s.chrootResolve(
+			filepath.Join(s.chroot, "boot", "loader", "entries", def))); err == nil {
+			for _, line := range strings.Split(string(eb), "\n") {
+				if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "title "); ok {
+					title = rest
+					break
 				}
 			}
 		}
@@ -232,12 +265,12 @@ func grubCfg(s *system) (title string, timeout int, hasTimeout bool, err error) 
 }
 
 func bootDefault(s *system) string {
-	title, _, _, err := grubCfg(s)
+	title, _, _, err := bootCfg(s)
 	if err != nil {
-		return "no grub.cfg"
+		return "no boot manager config"
 	}
 	if title == "" {
-		return "no menu entry in grub.cfg"
+		return "no boot entry in config"
 	}
 	return title
 }
@@ -335,7 +368,7 @@ func rollback(chroot string, n *int, apkBin string) error {
 		fmt.Printf("rollback: generation %d (no usable current alias)\n", target)
 	}
 
-	_, timeout, hasTimeout, _ := grubCfg(s) // the machine's own grub timeout
+	_, timeout, hasTimeout, _ := bootCfg(s) // the machine's own boot timeout
 	acts := make([]map[string]any, 0, len(mounts)+3)
 	acts = append(acts, mounts...)
 	acts = append(acts,
