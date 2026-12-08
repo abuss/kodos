@@ -243,7 +243,7 @@ func TestBootTimeoutSurvivesRollback(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "boot", "grub", "grub.cfg"), []byte(cfg), 0o444); err != nil {
 		t.Fatal(err)
 	}
-	title, timeout, has, err := grubCfg(&system{chroot: root})
+	title, timeout, has, err := bootCfg(&system{chroot: root})
 	if err != nil || title != "Kodos generation 4" || timeout != 3 || !has {
 		t.Fatalf("grubCfg: title=%q timeout=%d has=%v err=%v", title, timeout, has, err)
 	}
@@ -257,7 +257,7 @@ func TestBootTimeoutSurvivesRollback(t *testing.T) {
 
 	// no grub.cfg (first run, or a bootloader leg that never finished): the op's
 	// own default applies, so the field is omitted rather than defaulted here.
-	_, timeout, has, err = grubCfg(&system{chroot: t.TempDir()})
+	_, timeout, has, err = bootCfg(&system{chroot: t.TempDir()})
 	if err == nil || has || timeout != 0 {
 		t.Errorf("absent grub.cfg must give timeout 0/false: %d %v %v", timeout, has, err)
 	}
@@ -273,9 +273,46 @@ func TestBootTimeoutSurvivesRollback(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bad, "grub.cfg"), []byte("set timeout=fast\nmenuentry \"Kodos gen 7\" {\n"), 0o444); err != nil {
 		t.Fatal(err)
 	}
-	title, _, has, _ = grubCfg(&system{chroot: filepath.Dir(filepath.Dir(bad))})
+	title, _, has, _ = bootCfg(&system{chroot: filepath.Dir(filepath.Dir(bad))})
 	if has || title != "Kodos gen 7" {
 		t.Errorf("junk timeout must fall back to the op default, title still parsed (double-quoted title): has=%v title=%q", has, title)
+	}
+}
+
+// TestBootCfgSystemdBoot: on a systemd-boot machine (#78) there is no
+// grub.cfg — status/rollback must read loader.conf + the default entry
+// instead, or rollback silently rewrites the machine's declared timeout.
+func TestBootCfgSystemdBoot(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "boot", "loader", "entries"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lc := "default=kodos-g4.conf\ntimeout=10\n"
+	if err := os.WriteFile(filepath.Join(root, "boot", "loader", "loader.conf"), []byte(lc), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	le := "title Kodos generation 4 (linux, 2026-12-08 01:00)\n" +
+		"linux /vmlinuz-linux\ninitrd /initramfs-linux.img\n" +
+		"options root=UUID=x ro kodos.generation=4\n"
+	if err := os.WriteFile(filepath.Join(root, "boot", "loader", "entries", "kodos-g4.conf"), []byte(le), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	title, timeout, has, err := bootCfg(&system{chroot: root})
+	if err != nil || title != "Kodos generation 4 (linux, 2026-12-08 01:00)" || timeout != 10 || !has {
+		t.Fatalf("bootCfg on loader.conf: title=%q timeout=%d has=%v err=%v", title, timeout, has, err)
+	}
+	// loader.conf without timeout: op default applies (same contract as
+	// grub). The rendered file is 0444 (the op wipes the tree before
+	// rewriting): remove it here rather than fight the mode.
+	if err := os.Remove(filepath.Join(root, "boot", "loader", "loader.conf")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "boot", "loader", "loader.conf"), []byte("default=kodos-missing.conf\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	title, timeout, has, err = bootCfg(&system{chroot: root})
+	if err != nil || has || timeout != 0 || title != "" {
+		t.Errorf("timeout-less loader.conf: title=%q timeout=%d has=%v err=%v", title, timeout, has, err)
 	}
 }
 
@@ -397,7 +434,7 @@ func TestStatusGenerationTable(t *testing.T) {
 	if strings.Contains(out, "notagen") {
 		t.Errorf("non-numeric entry must not appear:\n%s", out)
 	}
-	if !strings.Contains(out, "no grub.cfg") {
+	if !strings.Contains(out, "no boot manager config") {
 		t.Errorf("absent grub.cfg must say so:\n%s", out)
 	}
 

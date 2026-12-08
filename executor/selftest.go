@@ -504,6 +504,35 @@ func selftestPure() {
 	check(strings.Contains(cfg, "kodos.generation=4") &&
 		strings.Contains(cfg, "kodos.generation=3"),
 		"grub entries must carry kodos.generation=N, got:\n%s", cfg)
+
+	// systemd-boot (#78): loader.conf pins the CURRENT generation as the
+	// default (entry filenames sort lexically: g10 before g9), and every
+	// entry is the loader-spec twin of the grub menuentry — same ESP paths,
+	// same cmdline, kodos.generation=N included.
+	lc := renderLoaderConf(7, 4)
+	check(strings.Contains(lc, "default=kodos-g4.conf") && strings.Contains(lc, "timeout=7"),
+		"loader.conf must default to the current generation, got:\n%s", lc)
+	le := renderLoaderEntry(grubEntry{3, "linux", "/gen-3", ".img", "linux-6.18", "2026-12-08 01:00"},
+		bootCmdline("UUID-X", []string{"quiet"}))
+	check(strings.Contains(le, "title Kodos generation 3 (linux-6.18, 2026-12-08 01:00)") &&
+		strings.Contains(le, "linux /gen-3/vmlinuz-linux") &&
+		strings.Contains(le, "initrd /gen-3/initramfs-linux.img") &&
+		strings.Contains(le, "options root=UUID=UUID-X ro quiet kodos.generation=3"),
+		"loader entry must mirror the grub entry, got:\n%s", le)
+	// bootloader type: the config's type wins; the rollback stream carries
+	// none, so the ESP decides — systemd-boot iff its EFI binary is there
+	if d, err := os.MkdirTemp("", "kodos-bltype-"); err == nil {
+		defer os.RemoveAll(d)
+		check(bootloaderType(map[string]any{"type": "systemd-boot"}, d) == "systemd-boot",
+			"config type must win")
+		check(bootloaderType(map[string]any{"op": "install_bootloader"}, d) == "grub",
+			"bare ESP defaults to grub")
+		sbefi := filepath.Join(d, "EFI", "systemd", "systemd-bootx64.efi")
+		check(os.MkdirAll(filepath.Dir(sbefi), 0o755) == nil && os.WriteFile(sbefi, []byte("x"), 0o644) == nil,
+			"stage fake systemd-bootx64.efi")
+		check(bootloaderType(map[string]any{"op": "install_bootloader"}, d) == "systemd-boot",
+			"ESP with systemd-bootx64.efi must detect systemd-boot")
+	}
 	if d, err := os.MkdirTemp("", "kodos-genselect-"); err == nil {
 		check(installGenSelectHook(d) == nil, "gen-select hook install")
 		for _, p := range []string{

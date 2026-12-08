@@ -311,15 +311,60 @@ type grubEntry struct {
 	date    string
 }
 
+// bootCmdline is the one kernel command line both boot managers render:
+// root by UUID (grub reads it natively, systemd-boot passes options
+// verbatim), plus the stashed kernel arguments.
+func bootCmdline(uuid string, args []string) string {
+	cmdline := fmt.Sprintf("root=UUID=%s ro", uuid)
+	if len(args) > 0 {
+		cmdline += " " + strings.Join(args, " ")
+	}
+	return cmdline
+}
+
+// entryTitle decorates a generation entry identically for both managers.
+func entryTitle(en grubEntry) string {
+	title := fmt.Sprintf("Kodos generation %d", en.gen)
+	if en.kern != "" || en.date != "" {
+		title += " (" + strings.Join(nonEmpty(en.kern, en.date), ", ") + ")"
+	}
+	return title
+}
+
+// renderLoaderConf and renderLoaderEntry are the systemd-boot (#78) twin
+// of renderGrubCfg, pure and selftested. Entry files sort lexically
+// (g10 before g9), so loader.conf pins the CURRENT generation by name as
+// default. No bootctl, no NVRAM variables: the op places the loader EFI
+// binary on the ESP instead (placeSystemdBoot).
+func renderLoaderConf(timeout, curGen int) string {
+	return fmt.Sprintf("default=kodos-g%d.conf\ntimeout=%d\n", curGen, timeout)
+}
+
+func renderLoaderEntry(en grubEntry, cmdline string) string {
+	return fmt.Sprintf("title %s\nlinux %s/vmlinuz-%s\ninitrd %s/initramfs-%s%s\noptions %s kodos.generation=%d\n",
+		entryTitle(en), en.dir, en.kver, en.dir, en.kver, en.initExt, cmdline, en.gen)
+}
+
+// bootloaderType decides which boot manager the op maintains. generate.lua
+// emits the config's type; the rollback stream (bootloaderAction) carries
+// none, so fall back to what the ESP actually holds — systemd-boot iff its
+// EFI binary was placed there, grub otherwise (kodos's historical default).
+func bootloaderType(act map[string]any, espDir string) string {
+	if t, ok := act["type"].(string); ok && t != "" {
+		return t
+	}
+	if _, err := os.Stat(filepath.Join(espDir, "EFI", "systemd", "systemd-bootx64.efi")); err == nil {
+		return "systemd-boot"
+	}
+	return "grub"
+}
+
 // renderGrubCfg is pure (selftested): ESP-relative kernel paths (vfat,
 // grub reads it natively), root by UUID, serialized terminals so the
 // qemu -nographic console shows the boot. Current generation first
 // (set default=0), every other surviving generation after it.
 func renderGrubCfg(timeout int, uuid string, args []string, entries []grubEntry) string {
-	cmdline := fmt.Sprintf("root=UUID=%s ro", uuid)
-	if len(args) > 0 {
-		cmdline += " " + strings.Join(args, " ")
-	}
+	cmdline := bootCmdline(uuid, args)
 	// GRUB accepts the physical console keyboard ALWAYS: serial-only input
 	// left bare-metal users unable to select or edit generation entries
 	// (odin 2026-11-26). Output to serial too so qemu -nographic still works.
@@ -334,10 +379,7 @@ terminal_output serial console
 		// the entry names its generation: the kodos-gen initcpio hook (arch)
 		// binds that generation's usr, making the grub menu a real
 		// generation chooser instead of a kernel chooser
-		title := fmt.Sprintf("Kodos generation %d", en.gen)
-		if en.kern != "" || en.date != "" {
-			title += " (" + strings.Join(nonEmpty(en.kern, en.date), ", ") + ")"
-		}
+		title := entryTitle(en)
 		fmt.Fprintf(&b, `menuentry '%s' {
 	linux %s/vmlinuz-%s %s kodos.generation=%d
 	initrd %s/initramfs-%s%s
@@ -2034,15 +2076,31 @@ func (e *executor) installBootloader(act map[string]any) error {
 
 	// clear stale bootloader trees first: grub-install otherwise tries to
 	// backup-rename existing module files, which EIOs on an ESP with any
-	// directory damage, and a clean slate makes the rerun cheap anyway
-	for _, old := range []string{"boot/grub", "boot/EFI"} {
+	// directory damage, and a clean slate makes the rerun cheap anyway.
+	// Decided BEFORE the wipe: rollback streams carry no type, so the ESP
+	// content (about to be wiped) is the evidence.
+	blType := bootloaderType(act, filepath.Join(e.s.chroot, "boot"))
+	trees := []string{"boot/grub", "boot/EFI"}
+	if blType == "systemd-boot" {
+		trees = append(trees, "boot/loader")
+	}
+	for _, old := range trees {
 		if err := os.RemoveAll(filepath.Join(e.s.chroot, old)); err != nil {
 			return fmt.Errorf("bootloader: clearing old %s: %w (fs damaged: run vm/run.sh fresh)", old, err)
 		}
 	}
-	if err := e.chrootSh(e.s.chroot, "grub-install --removable --target=x86_64-efi "+
-		"--efi-directory=/boot --boot-directory=/boot"); err != nil {
-		return err
+	switch blType {
+	case "grub":
+		if err := e.chrootSh(e.s.chroot, "grub-install --removable --target=x86_64-efi "+
+			"--efi-directory=/boot --boot-directory=/boot"); err != nil {
+			return err
+		}
+	case "systemd-boot":
+		if err := e.placeSystemdBoot(gen); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("bootloader: type %q not implemented (grub, systemd-boot)", blType)
 	}
 	// init's "Loading boot drivers" step modprobes modules=<kopt> BEFORE
 	// mounting root; nothing in the Alpine initramfs chain guarantees the
@@ -2160,11 +2218,31 @@ func (e *executor) installBootloader(act map[string]any) error {
 			}
 		}
 	}
-	cfg := renderGrubCfg(timeout, uuid, args, entries)
-	// ESP is mounted at <chroot>/boot: grub reads its config there
-	if err := os.WriteFile(filepath.Join(e.s.chroot, "boot/grub/grub.cfg"),
-		[]byte(cfg), 0o444); err != nil {
-		return err
+	if blType == "systemd-boot" {
+		// loader/entries was wiped with the rest above: fresh, closed set —
+		// no stale-entry pruning needed (unlike the ESP gen-N trees)
+		loader := filepath.Join(e.s.chroot, "boot", "loader")
+		if err := os.MkdirAll(filepath.Join(loader, "entries"), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(loader, "loader.conf"),
+			[]byte(renderLoaderConf(timeout, genIdx)), 0o444); err != nil {
+			return err
+		}
+		for _, en := range entries {
+			if err := os.WriteFile(filepath.Join(loader, "entries",
+				fmt.Sprintf("kodos-g%d.conf", en.gen)),
+				[]byte(renderLoaderEntry(en, bootCmdline(uuid, args))), 0o444); err != nil {
+				return err
+			}
+		}
+	} else {
+		cfg := renderGrubCfg(timeout, uuid, args, entries)
+		// ESP is mounted at <chroot>/boot: grub reads its config there
+		if err := os.WriteFile(filepath.Join(e.s.chroot, "boot/grub/grub.cfg"),
+			[]byte(cfg), 0o444); err != nil {
+			return err
+		}
 	}
 	// live /usr is the real hardlink farm of the usr-merge shape, merged
 	// at activate_generation time; this op writes fresh content into the
@@ -2193,8 +2271,39 @@ func (e *executor) installBootloader(act map[string]any) error {
 			}
 		}
 	}
-	fmt.Printf("bootloader: grub EFI (removable path) + grub.cfg for generation %d, kernel %s (%d menu entries)\n",
-		genIdx, kver, len(entries))
+	desc := "grub EFI (removable path) + grub.cfg"
+	if blType == "systemd-boot" {
+		desc = "systemd-boot EFI (fallback path) + loader entries"
+	}
+	fmt.Printf("bootloader: %s for generation %d, kernel %s (%d menu entries)\n",
+		desc, genIdx, kver, len(entries))
+	return nil
+}
+
+// placeSystemdBoot installs systemd-boot by file placement: the loader EFI
+// binary from the generation's own systemd package (/usr/lib/systemd/boot/
+// efi/, shipped by both arch systemd and alpine openrc-less roots that
+// offer systemd-boot) written to the ESP in the installed path AND the
+// UEFI fallback path. Deliberately no bootctl: it only adds an NVRAM
+// Boot#### entry, which is firmware roulette on bare metal — the fallback
+// path is the same contract grub-install --removable has always given
+// (#78).
+func (e *executor) placeSystemdBoot(gen string) error {
+	src := e.s.chrootResolve(filepath.Join(gen, "usr", "lib", "systemd", "boot", "efi", "systemd-bootx64.efi"))
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return fmt.Errorf("bootloader: systemd-bootx64.efi: %w (systemd package missing?)", err)
+	}
+	bootDst := e.s.chrootResolve(filepath.Join(e.s.chroot, "boot"))
+	for _, rel := range []string{"EFI/systemd/systemd-bootx64.efi", "EFI/BOOT/BOOTX64.EFI"} {
+		dst := filepath.Join(bootDst, rel)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(dst, b, 0o644); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
