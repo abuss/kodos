@@ -31,8 +31,17 @@ local a = one({ dconf = { ["org.gnome.desktop.datetime"] = {
     automatic_timezone = true } } }, "dconf")
 assert(a.argv[1] == "gsettings" and a.argv[2] == "set", "not a gsettings set argv")
 assert(a.argv[3] == "org.gnome.desktop.datetime", "schema id mangled: " .. a.argv[3])
-assert(a.argv[4] == "automatic_timezone" and a.argv[5] == "true",
+assert(a.argv[4] == "automatic-timezone" and a.argv[5] == "true",
     "bool not 'true': " .. table.concat(a.argv, " | "))
+
+-- gsettings keys never carry underscores (gschema naming forbids them), so
+-- snake_case config keys MUST reach argv hyphenated: gsettings does not
+-- normalize spelling itself (odin 2026-12-07: "No such key “icon_theme”").
+local hy = one({ dconf = { ["org.gnome.desktop.interface"] = {
+    icon_theme = "Adwaita" } } }, "dconf")
+assert(hy.argv[4] == "icon-theme",
+    "underscore key passed through: " .. hy.argv[4])
+assert(hy.argv[5] == "'Adwaita'", "string quoting lost: " .. hy.argv[5])
 local b = one({ dconf = { s = { k = 4 } } }, "dconf")
 assert(b.argv[5] == "4", "number not literal: " .. b.argv[5])
 assert(a.dbus == true and a.tolerant == true, "dconf actions must be dbus+tolerant")

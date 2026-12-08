@@ -57,8 +57,10 @@ local function gvariant(v, where, nested)
     error(where .. ": unsupported value type " .. t, 0)
 end
 
--- gsettings accepts underscore key spelling (CLI normalizes to dashes), so
--- keys pass through exactly as authored: schema-id dotted keys, typed values.
+-- gsettings keys are lowercase-and-dashes by definition (gschema naming
+-- forbids underscores), so snake_case config keys are normalized here: the
+-- gsettings CLI does NOT accept underscore spelling (odin 2026-12-07:
+-- 33 of 35 settings SKIPped as "No such key “icon_theme”").
 local function dconf_handler(cfg)
     local actions = {}
     local schemas = {}
@@ -72,7 +74,7 @@ local function dconf_handler(cfg)
             local text = gvariant(cfg[schema][key], "config.dconf." .. schema .. "." .. key)
             actions[#actions + 1] = {
                 writer = "dconf",
-                argv = { "gsettings", "set", schema, key, text },
+                argv = { "gsettings", "set", schema, key:gsub("_", "-"), text },
                 tolerant = true,   -- missing schema (headless, extension-gone) = SKIP
                 dbus = true,       -- dconf needs a session bus
             }

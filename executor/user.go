@@ -84,7 +84,23 @@ func runUserSettings(settings []userSetting) error {
 		if s.Dbus && os.Getenv("DBUS_SESSION_BUS_ADDRESS") == "" {
 			argv = append([]string{"dbus-run-session", "--"}, argv...)
 		}
-		out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput()
+		// Output goes through a file, never a pipe: a dbus-wrapped tool's
+		// private bus auto-activates helpers (gvfsd-fuse) that outlive the
+		// tool holding the inherited pipe, so CombinedOutput() would wait
+		// for an EOF that never comes — apply hung there on odin
+		// 2026-12-07, generation lock held. Run() only needs the direct
+		// child; a lingering grandchild on a file is harmless.
+		cmd := exec.Command(argv[0], argv[1:]...)
+		outFile, err := os.CreateTemp("", "kodos-setting-*")
+		if err != nil {
+			return fmt.Errorf("settings %s: %w", s.Writer, err)
+		}
+		outPath := outFile.Name()
+		cmd.Stdout, cmd.Stderr = outFile, outFile
+		err = cmd.Run()
+		outFile.Close()
+		out, _ := os.ReadFile(outPath)
+		os.Remove(outPath)
 		if err == nil {
 			continue
 		}
@@ -1126,9 +1142,13 @@ func generationLock(genRoot string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	// LOCK_NB: a hung or orphaned apply must produce a clear error for the
+	// next one, not a silent indefinite queue (odin 2026-12-07: three
+	// abandoned applies stacked on this flock).
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
-		return nil, err
+		return nil, fmt.Errorf("another kodos user apply is running (%s locked): %w",
+			filepath.Join(genRoot, ".lock"), err)
 	}
 	return func() { f.Close() }, nil
 }
