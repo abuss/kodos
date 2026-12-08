@@ -167,8 +167,10 @@ out = run([[{ users = { alice = { environment = {
 }]])
 assert(out:find('"writer": "dconf"', 1, true) and out:find('"writer": "git"', 1, true),
     "seed dconf + user git namespaces produced no actions")
-assert(out:find('"gtk-theme"', 1, true) == nil and out:find('gtk_theme', 1, true),
-    "dconf key not passed through as authored")
+assert(out:find('"gtk-theme"', 1, true),
+    "dconf key not hyphenated for gsettings")
+assert(out:find('gtk_theme', 1, true) == nil,
+    "raw underscore key leaked into settings argv")
 assert(out:find("'Colloid-Dark'", 1, true), "dconf string value not GVariant-quoted")
 
 -- no config anywhere: no settings key in the triple
