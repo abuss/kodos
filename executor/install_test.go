@@ -138,4 +138,40 @@ func TestStageConfig(t *testing.T) {
 	if lexists(filepath.Join(root3, "etc", "kodos", "config.lua")) {
 		t.Fatal("DIR entry must not auto-stage just the base config.lua")
 	}
+
+	// (d) FILE entry with a module tree (odin 2026-12-07: only config.lua
+	// was staged, so day-2 apply died on require("modules.users")). Every
+	// sibling *.lua must land under /etc/kodos with relative paths kept;
+	// hidden dirs (VCS state) never do.
+	root4 := t.TempDir()
+	cdir := t.TempDir()
+	wf := func(rel, content string) {
+		p := filepath.Join(cdir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wf("odin.lua", "return {x=1}")
+	wf("home.lua", "return {}")
+	wf("modules/x.lua", "return {from='module'}")
+	wf(".git/hook.lua", "not config")
+	if err := stageConfig(root4, filepath.Join(cdir, "odin.lua"), filepath.Join(cdir, "odin.lua")); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct{ rel, content string }{
+		{"config.lua", "return {x=1}"},
+		{"home.lua", "return {}"},
+		{"modules/x.lua", "return {from='module'}"},
+	} {
+		got := filepath.Join(root4, "etc", "kodos", filepath.FromSlash(want.rel))
+		if b, err := os.ReadFile(got); err != nil || string(b) != want.content {
+			t.Errorf("staged %s: content %q err %v", want.rel, b, err)
+		}
+	}
+	if lexists(filepath.Join(root4, "etc", "kodos", ".git", "hook.lua")) {
+		t.Fatal("hidden dir must not be staged into /etc/kodos")
+	}
 }
