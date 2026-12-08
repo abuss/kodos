@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -226,7 +227,43 @@ func stageConfig(root, entry, configArg string) error {
 		return err
 	}
 	fmt.Printf("staged config -> %s\n", strings.TrimPrefix(dst, root))
-	return copyFile(entry, dst, 0o644)
+	if err := copyFile(entry, dst, 0o644); err != nil {
+		return err
+	}
+	// module tree (odin 2026-12-07): config.lua alone stranded
+	// require("modules.users")/home.lua, dead-on-arrival for day-2 apply.
+	// Mirror every sibling *.lua, relative paths kept; the config's
+	// self-location preamble then resolves them under /etc/kodos.
+	return copyLuaTree(filepath.Dir(entry), filepath.Join(root, "etc", "kodos"))
+}
+
+// copyLuaTree mirrors every *.lua under src into dst (relative paths
+// preserved), skipping hidden directories. Non-lua siblings are NOT carried:
+// secrets.json has its own 0600 staging path in cmdInstall.
+func copyLuaTree(src, dst string) error {
+	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if p != src && strings.HasPrefix(d.Name(), ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(p, ".lua") {
+			return nil
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		t := filepath.Join(dst, rel)
+		if err := os.MkdirAll(filepath.Dir(t), 0o755); err != nil {
+			return err
+		}
+		return copyFile(p, t, 0o644)
+	})
 }
 
 // configDevice: first quoted "/dev/..." in the config source (what the old
