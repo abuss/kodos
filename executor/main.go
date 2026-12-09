@@ -216,7 +216,7 @@ func versionString() string {
 				rev = rev[:8]
 			}
 		case "vcs.time":
-			when = s.Value
+			when = localZoneStamp(s.Value)
 		case "vcs.modified":
 			dirty = s.Value == "true"
 		}
@@ -225,6 +225,16 @@ func versionString() string {
 		when += " (dirty tree)"
 	}
 	return "kodos " + rev + " built from " + when + ", " + bi.GoVersion
+}
+
+// Go embeds vcs.time in UTC; show it in the machine's own zone with an
+// explicit offset (the stored instant never changes, only its rendering).
+func localZoneStamp(vcsTime string) string {
+	t, err := time.Parse(time.RFC3339, vcsTime)
+	if err != nil {
+		return vcsTime
+	}
+	return t.In(time.Local).Format(time.RFC3339)
 }
 
 func cmdExec(args []string) error {
