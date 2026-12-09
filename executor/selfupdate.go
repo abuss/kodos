@@ -104,5 +104,34 @@ func cmdSelfUpdate(args []string) error {
 	// the new package.
 	newBin := filepath.Join(repo, "executor", "kodos")
 	fmt.Printf("selfupdate: applying with %s\n", newBin)
-	return runIn(repo, newBin, append([]string{"apply"}, rest...)...)
+	if err := runIn(repo, newBin, append([]string{"apply"}, rest...)...); err != nil {
+		return err
+	}
+	// Unless config declares kodos as a package from the file:// mirror,
+	// carryUnmanagedKodos ships the PREVIOUS live binary into the apply's
+	// generation: land the fresh build on the live path so that carry (and
+	// every later generation) ships it (#90). temp+rename is COW: the
+	// generation-tree entry is replaced, package store hardlinks (the
+	// kodos.apk case) are never mutated.
+	if err := swapKodosBinary(newBin, "/usr/bin/kodos"); err != nil {
+		return fmt.Errorf("selfupdate: %w", err)
+	}
+	fmt.Printf("selfupdate: %s -> /usr/bin/kodos\n", newBin)
+	return nil
+}
+
+func swapKodosBinary(src, dst string) error {
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	tmp := dst + ".selfupdate-tmp"
+	if err := os.WriteFile(tmp, b, 0o755); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }
