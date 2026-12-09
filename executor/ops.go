@@ -1576,6 +1576,61 @@ func passwdNeedsName(entry, want string) bool {
 	return f[4] != want
 }
 
+// passwdNeedsShell: does an /etc/passwd entry's shell field (col 7, the
+// login shell) differ from want? Missing or short entries are not our
+// business.
+func passwdNeedsShell(entry, want string) bool {
+	f := strings.Split(entry, ":")
+	if len(f) < 7 {
+		return false
+	}
+	return f[6] != want
+}
+
+// ensureShellRegistered: pam_shells (in /etc/pam.d/system-login, enforced
+// by greeters) rejects logins whose shell is absent from /etc/shells.
+// kodos executes no ALPM scriptlets, so zsh's own post_install hook never
+// registers it: converge the entry here (#88).
+func ensureShellRegistered(content, shell string) (string, bool) {
+	for _, line := range strings.Split(content, "\n") {
+		if line == shell {
+			return content, false
+		}
+	}
+	if content != "" && !strings.HasSuffix(content, "\n") {
+		content += "\n"
+	}
+	return content + shell + "\n", true
+}
+
+// registerShell makes the config-declared login shell a valid one in the
+// target root (#88). The rewrite is copy-on-write (temp+rename): gen-tree
+// etc entries are hardlinks into the package store, and an in-place
+// append would mutate the store for every generation.
+func (e *executor) registerShell(sh string) error {
+	path := e.s.chrootResolve(filepath.Join(e.s.chroot, "etc/shells"))
+	var cur string
+	if b, err := os.ReadFile(path); err == nil {
+		cur = string(b)
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	content, changed := ensureShellRegistered(cur, sh)
+	if !changed {
+		return nil
+	}
+	tmp := path + ".kodos-new"
+	if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	fmt.Printf("create_user: %s registered in /etc/shells\n", sh)
+	return nil
+}
+
 func (e *executor) createUser(act map[string]any) error {
 	login := field(act, "user")
 	if login == "" {
@@ -1628,15 +1683,32 @@ func (e *executor) createUser(act map[string]any) error {
 		if err := e.chrootSh(e.s.chroot, script); err != nil {
 			return fmt.Errorf("create_user %s: %w", login, err)
 		}
-	} else if want := field(act, "name"); want != "" && passwdNeedsName(entry, want) {
-		// Existing account: the config's name is authoritative for the
-		// greeter's display name; a placeholder GECOS set at first creation
-		// (install media's "Install user") never fixes itself otherwise.
-		script := fmt.Sprintf("usermod -c %s %s", shellQuote(want), shellQuote(login))
-		if err := e.chrootSh(e.s.chroot, script); err != nil {
-			return fmt.Errorf("create_user %s: name: %w", login, err)
+	} else {
+		// Existing account: the config is authoritative for the display
+		// name (a placeholder GECOS set at first creation, the install
+		// media's "Install user", never fixes itself otherwise) and for
+		// the login shell (useradd -s only applies at creation; ai8g
+		// 2026-12-08: config moved to zsh, passwd stayed bash, greeter
+		// and PATH bootstrap both follow passwd, #88).
+		var mods []string
+		if want := field(act, "name"); want != "" && passwdNeedsName(entry, want) {
+			mods = append(mods, "-c", shellQuote(want))
 		}
-		fmt.Printf("create_user %s: display name synced\n", login)
+		if want := field(act, "shell"); want != "" && passwdNeedsShell(entry, want) {
+			mods = append(mods, "-s", shellQuote(want))
+		}
+		if len(mods) > 0 {
+			script := fmt.Sprintf("usermod %s %s", strings.Join(mods, " "), shellQuote(login))
+			if err := e.chrootSh(e.s.chroot, script); err != nil {
+				return fmt.Errorf("create_user %s: sync: %w", login, err)
+			}
+			fmt.Printf("create_user %s: synced %s\n", login, strings.Join(mods, " "))
+		}
+	}
+	if sh := field(act, "shell"); sh != "" {
+		if err := e.registerShell(sh); err != nil {
+			return fmt.Errorf("create_user %s: shells: %w", login, err)
+		}
 	}
 	if hash := e.secrets["users."+login+".hashed_password"]; hash != "" {
 		script := fmt.Sprintf("echo %s | chpasswd -e",

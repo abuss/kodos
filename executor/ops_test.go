@@ -60,6 +60,43 @@ func TestPasswdNeedsNameGecos(t *testing.T) {
 	}
 }
 
+// create_user must also reconcile the login shell (#88): useradd -s only
+// applies at first creation, so a config shell change on an existing
+// account never converges on its own.
+func TestPasswdNeedsShellSync(t *testing.T) {
+	if !passwdNeedsShell("abuss:x:1000:100:Antal Buss:/home/abuss:/usr/bin/bash", "/usr/bin/zsh") {
+		t.Fatal("differing shell must trigger a shell sync")
+	}
+	if passwdNeedsShell("abuss:x:1000:100:Antal Buss:/home/abuss:/usr/bin/zsh", "/usr/bin/zsh") {
+		t.Fatal("matching shell must not re-run usermod")
+	}
+	if passwdNeedsShell("abuss:x:1000", "/usr/bin/zsh") || passwdNeedsShell("", "/usr/bin/zsh") {
+		t.Fatal("missing or malformed entry must not sync")
+	}
+}
+
+// pam_shells (/etc/pam.d/system-login, enforced by the COSMIC greeter)
+// rejects logins whose shell is not in /etc/shells. kodos runs no ALPM
+// scriptlets, so zsh's own hook never registers it: create_user must
+// (#88).
+func TestEnsureShellRegistered(t *testing.T) {
+	base := "/bin/sh\n/bin/bash\n"
+	out, changed := ensureShellRegistered(base, "/usr/bin/zsh")
+	if !changed || out != base+"/usr/bin/zsh\n" {
+		t.Fatalf("missing shell must append it, got %q changed=%v", out, changed)
+	}
+	if out2, changed2 := ensureShellRegistered(out, "/usr/bin/zsh"); changed2 || out2 != out {
+		t.Fatalf("registered shell must be a no-op, got %q changed=%v", out2, changed2)
+	}
+	out3, changed3 := ensureShellRegistered("/bin/sh", "/usr/bin/zsh")
+	if !changed3 || out3 != "/bin/sh\n/usr/bin/zsh\n" {
+		t.Fatalf("no trailing newline must not glue lines, got %q changed=%v", out3, changed3)
+	}
+	if out4, changed4 := ensureShellRegistered("", "/usr/bin/zsh"); !changed4 || out4 != "/usr/bin/zsh\n" {
+		t.Fatalf("empty/missing /etc/shells must become the single entry, got %q changed=%v", out4, changed4)
+	}
+}
+
 func TestCopyTreeSelfCopySkip(t *testing.T) {
 	root := t.TempDir()
 	src := filepath.Join(root, "repo")
