@@ -106,5 +106,44 @@ must_fail({ dconf = {}, nope = { x = 1 } }, "no settings writer: nope")
 list = acts({ git = { user = { name = "U" } }, dconf = { s = { k = true } } })
 assert(#list == 2 and list[1].writer == "dconf" and list[2].writer == "git",
     "namespaces not sorted")
+list = acts({ zsh = { zshrc = { "x" } }, ssh = { hosts = { { host = "h" } } },
+    dconf = { s = { k = true } } })
+assert(#list == 3 and list[1].writer == "dconf" and list[2].writer == "file"
+    and list[3].writer == "file" and list[2].path == ".ssh/config",
+    "namespaces not sorted across file writers")
+
+-- rc files (#47): config.zsh.zshrc / config.bash.bashrc line lists become
+-- WHOLE-FILE writes (converges idempotently; the config owns the file).
+a = one({ zsh = { zshrc = { "# Zsh configuration", "export EDITOR=helix" } } }, "file")
+assert(a.path == ".zshrc" and a.mode == "0644",
+    "rc path/mode wrong: " .. tostring(a.path) .. "/" .. tostring(a.mode))
+assert(a.content == "# Zsh configuration\nexport EDITOR=helix\n",
+    "rc content wrong: " .. tostring(a.content))
+assert(#acts({ zsh = { zshrc = {} } }) == 1, "empty line list must still converge")
+a = one({ bash = { bashrc = { "alias ll='ls -la'" } } }, "file")
+assert(a.path == ".bashrc", "bash rc path wrong: " .. tostring(a.path))
+
+-- rc failures stay loud
+must_fail({ zsh = { zshrc = { 1 } } }, "string line")
+must_fail({ zsh = { other = { "x" } } }, "zshrc")
+must_fail({ zsh = { zshrc = "not a list" } }, "line list")
+must_fail({ zsh = {} }, "zshrc")
+
+-- ssh (#47): host blocks in DECLARATION order (ssh is first-match-wins:
+-- reordering changes behaviour), option keys sorted, 0600 (ssh refuses
+-- loose-permission configs).
+a = one({ ssh = { hosts = {
+    { host = "*", options = { User = "u", HostName = "h" } },
+    { host = "git.home", options = { User = "a", Port = 2222 } } } } }, "file")
+assert(a.path == ".ssh/config" and a.mode == "0600",
+    "ssh path/mode wrong: " .. tostring(a.path) .. "/" .. tostring(a.mode))
+assert(a.content ==
+    "Host *\n    HostName h\n    User u\n\nHost git.home\n    Port 2222\n    User a\n",
+    "ssh content wrong: " .. tostring(a.content))
+
+-- ssh failures stay loud
+must_fail({ ssh = { hosts = { { options = {} } } } }, "host")
+must_fail({ ssh = { hosts = { { host = "h", options = { x = { 1 } } } } } }, "scalar")
+must_fail({ ssh = { extra = true } }, "hosts")
 
 print("test-settings: ok")

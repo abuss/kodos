@@ -183,7 +183,7 @@ assert(not out:find('"settings"', 1, true), "settings key emitted with no config
 must_fail([[{ users = { alice = { environment = {
   config = { nope = { x = 1 } }
 } } } }]], nil,
-    "USER ERROR: no settings writer: nope (registered: dconf, git)")
+    "USER ERROR: no settings writer: nope (registered: bash, dconf, git, ssh, zsh)")
 
 -- fetch + link (#fetch): fetched repos are declared as pure data; the triple
 -- gains a fetch map the Go side resolves, and link is a third file kind that

@@ -126,7 +126,9 @@ merges and validates it, so this cannot rot silently). Semantics:
   handler (`executor/lua/settings.lua` header has the recipe),
 - user repos are append-only and locked after the system repos,
 - `config` namespaces dispatch to registered settings writers (`dconf`
-  → `gsettings set`, `git` → `git config --global`); the actions run as
+  → `gsettings set`, `git` → `git config --global`, `zsh`/`bash` →
+  owned `.zshrc`/`.bashrc` line lists, `ssh` → `~/.ssh/config` host
+  blocks); the actions run as
   you AFTER the generation activates, and a missing tool or schema is a
   printed `SKIP`, not a failure — the same config works headless. New
   writers are registered in `executor/lua/settings.lua`; the recipe is
