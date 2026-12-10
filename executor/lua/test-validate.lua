@@ -445,4 +445,25 @@ return {
 ]])
 assert(has("192.168.50.2"), "host_entries scalar value not caught")
 
+has = scratch_layer("_scratch_net7.lua", [[
+return {
+    services = { networkmanager = { connections = { wired = {
+        type = "ethernet",
+        ipv4 = { addresses = {} },
+    } } } },
+}
+]])
+assert(has("at least one address"),
+       "empty addresses list not caught (silent no-op manual profile)")
+
+has = scratch_layer("_scratch_net8.lua", [[
+return {
+    services = { networkmanager = { connections = { wired = {
+        type = "ethernet",
+        match = { mac = "00:11:22:33:44:5Z" },
+    } } } },
+}
+]])
+assert(has("mac must be"), "malformed mac not caught")
+
 print("PASS: schema validation (clean configs + AUR validation test)")

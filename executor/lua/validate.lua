@@ -378,6 +378,27 @@ function M.validate(conf)
                 errs[#errs + 1] = "$.services." .. sname
                     .. ": connections declared but the service is not enabled (enable = true)"
             end
+            for cname, c in pairs(srv.connections) do
+                -- method=manual with zero addresses is a no-op profile NM
+                -- accepts silently: require at least one address per block.
+                for _, fam in ipairs({ "ipv4", "ipv6" }) do
+                    local blk = c[fam]
+                    if type(blk) == "table"
+                       and type(blk.addresses) == "table" and #blk.addresses < 1 then
+                        errs[#errs + 1] = "$.services." .. sname .. ".connections."
+                            .. cname .. "." .. fam
+                            .. ": must have at least one address (method=manual with zero addresses is a silent no-op)"
+                    end
+                end
+                -- a malformed MAC renders a keyfile NM rejects at load
+                -- (silent profile drop); pin the hh:..:hh notation here.
+                if type(c.match) == "table" and c.match.mac ~= nil
+                   and not tostring(c.match.mac):match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") then
+                    errs[#errs + 1] = "$.services." .. sname .. ".connections." .. cname
+                        .. ": mac must be hh:mm:ss:mm:ss:ss:ss notation (got "
+                        .. tostring(c.match.mac) .. ")"
+                end
+            end
         end
     end
     for rname, r in pairs(conf.repositories or {}) do

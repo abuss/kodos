@@ -115,7 +115,8 @@ recipe in [IR.md](IR.md)); the executor must install exactly those.
   Identity files: `/etc/hosts` is always managed (localhost baseline +
   `system.host_entries = { ["192.168.50.2"] = { "nas.local" } }`);
   `system.os_pretty_name` / `system.os_id` override `/etc/os-release`
-  (unset = distro default untouched).
+  (unset = distro default untouched; declared = whole-file replacement,
+  VERSION_ID &c are not synthesized).
 - **Boot/storage**: grub EFI (systemd-boot on the Arch hosts); ext4 and
   btrfs (plus vfat/swap) — btrfs subvolumes via `subvol`/`subvolumes`/
   `default_subvol`, and the real hosts (`hosts/new/eszkoz`) run `@` at `/`

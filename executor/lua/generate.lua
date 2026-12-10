@@ -221,14 +221,17 @@ act("write_file", { path = "/etc/hosts",
                     content = table.concat(hosts, "\n") .. "\n" })
 
 -- #94: optional os-release override; the distro file stays untouched
--- when neither field is declared.
+-- when neither field is declared. Declaring either replaces the WHOLE
+-- file (VERSION_ID &c are not synthesized — add them via files if a
+-- consumer needs them). Values are quoted with \" escaping.
 if conf.system.os_pretty_name or conf.system.os_id then
-    local osrel = { 'NAME="' .. (conf.system.os_pretty_name or conf.system.os_id) .. '"' }
+    local function osq(s) return (s:gsub('(["\\])', '\\%1')) end
+    local osrel = { 'NAME="' .. osq(conf.system.os_pretty_name or conf.system.os_id) .. '"' }
     if conf.system.os_id then
-        osrel[#osrel + 1] = 'ID="' .. conf.system.os_id .. '"'
+        osrel[#osrel + 1] = 'ID="' .. osq(conf.system.os_id) .. '"'
     end
     if conf.system.os_pretty_name then
-        osrel[#osrel + 1] = 'PRETTY_NAME="' .. conf.system.os_pretty_name .. '"'
+        osrel[#osrel + 1] = 'PRETTY_NAME="' .. osq(conf.system.os_pretty_name) .. '"'
     end
     act("write_file", { path = "/etc/os-release",
                         content = table.concat(osrel, "\n") .. "\n" })

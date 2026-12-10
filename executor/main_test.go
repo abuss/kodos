@@ -113,6 +113,22 @@ func TestConfigureNetworkMacBinding(t *testing.T) {
 	}
 }
 
+func TestConfigureNetworkEthernetDHCPUnchanged(t *testing.T) {
+	e, chroot := netTestExecutor(t)
+	act := map[string]any{"connections": []any{map[string]any{
+		"name": "wired", "type": "ethernet",
+	}}}
+	if err := e.configureNetwork(act); err != nil {
+		t.Fatal(err)
+	}
+	got := writeConn(t, chroot, "wired")
+	want := "[connection]\nid=wired\nuuid=" + connUUID("wired") +
+		"\ntype=802-3-ethernet\n\n[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n"
+	if got != want {
+		t.Errorf("ethernet DHCP keyfile changed:\n--- got ---\n%q\n--- want ---\n%q", got, want)
+	}
+}
+
 func TestConfigureNetworkDHCPUnchanged(t *testing.T) {
 	e, chroot := netTestExecutor(t)
 	act := map[string]any{"connections": []any{map[string]any{
