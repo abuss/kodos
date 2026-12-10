@@ -85,6 +85,9 @@ func cmdInstall(args []string) error {
 		return err
 	}
 	if device == "" {
+		device = configTreeDevice(entry, layers, confDir)
+	}
+	if device == "" {
 		device = configDevice(entry)
 	}
 	if device == "" {
@@ -264,6 +267,26 @@ func copyLuaTree(src, dst string) error {
 		}
 		return copyFile(p, t, 0o644)
 	})
+}
+
+// configTreeDevice: the target disk from the FULL config tree — parsed by
+// the embedded Lua (modules and layers included, comments ignored), so a
+// module-layered config discovers its disk like a flat one does. Empty when
+// absent, ambiguous (two distinct disks), or unparseable; the caller then
+// falls back to the text grep and finally the error.
+func configTreeDevice(entry string, layers []string, confDir string) string {
+	args := []string{entry}
+	for _, l := range layers { // runLuaScript chdirs: absolute required
+		if abs, err := filepath.Abs(l); err == nil {
+			l = abs
+		}
+		args = append(args, l)
+	}
+	out, err := runLuaScript("devdisco.lua", args, confDir)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
 }
 
 // configDevice: first quoted "/dev/..." in the config source (what the old
