@@ -40,8 +40,9 @@ and `sh tools/drift.sh` (config package names vs. live repo indexes).
 
 ## The system config
 
-The config is a plain Lua table; configs never live in the binary. A full
-working machine profile is a small tree:
+Full guide: `docs/CONFIGURATION.md` (table reference, layering, secrets,
+validation). The config is a plain Lua table; configs never live in the
+binary. A full working machine profile is a small tree:
 
     system.lua          the entry: repos, boot, storage, users, packages
     modules/            users, services, filesystems, ...

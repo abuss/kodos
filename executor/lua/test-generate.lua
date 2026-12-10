@@ -829,4 +829,38 @@ assert(nb:find('"branches": [', 1, true) and nb:find('"core"', 1, true)
        and nb:find('"extra"', 1, true),
        "arch config without branches must get backend-default core+extra in configure_repos")
 
+-- ====== #94: managed hosts, static addressing passthrough, os-release ======
+assert(pos(base, '"/etc/hosts"') > 0, "hosts must be a managed write_file")
+assert(base:find('127.0.0.1 localhost\\n::1 localhost\\n', 1, true),
+       "hosts must carry the localhost baseline")
+assert(not base:find("/etc/os-release", 1, true),
+       "os-release must not be touched when undeclared")
+
+local f_net = assert(io.open("_scratch_net94.lua", "w"))
+f_net:write([[
+return {
+    system = {
+        host_entries = { ["192.168.50.2"] = { "nas.local", "nas" } },
+        os_pretty_name = "Kodos Test",
+        os_id = "kodos-test",
+    },
+    services = { networkmanager = { connections = { wired = {
+        type = "ethernet",
+        match = { name = "eth0" },
+        ipv4 = { addresses = { "10.0.0.5/24" }, gateway = "10.0.0.1",
+                 dns = { "1.1.1.1" }, domains = { "lab" } },
+    } } } },
+}
+]])
+f_net:close()
+local netout = run("../../example/eszkoz/system.lua", "_scratch_net94.lua")
+os.remove("_scratch_net94.lua")
+assert(pos(netout, '"ipv4"') > 0, "ipv4 block must reach the IR")
+assert(pos(netout, '"10.0.0.5/24"') > 0, "static address must reach the IR")
+assert(pos(netout, '"eth0"') > 0, "interface match must reach the IR")
+assert(netout:find('192.168.50.2 nas.local nas\\n', 1, true),
+       "host_entries must render into /etc/hosts")
+assert(pos(netout, 'PRETTY_NAME=') > 0 and pos(netout, 'kodos-test') > 0,
+       "os-release override must be written when declared")
+
 print("PASS: IR stream (layered config, ordered, deterministic, strict)")

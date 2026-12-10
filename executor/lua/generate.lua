@@ -206,6 +206,37 @@ act("write_file", { path = "/etc/fstab",
 act("write_file", { path = "/etc/hostname",
                     content = conf.system.host_name .. "\n" })
 
+-- #94: /etc/hosts is managed: localhost baseline always, plus optional
+-- system.host_entries (ip -> name list), sorted by IP for determinism.
+local hosts = { "127.0.0.1 localhost", "::1 localhost" }
+local host_ips = {}
+for ip in pairs(conf.system.host_entries or {}) do
+    host_ips[#host_ips + 1] = ip
+end
+table.sort(host_ips)
+for _, ip in ipairs(host_ips) do
+    hosts[#hosts + 1] = ip .. " " .. table.concat(conf.system.host_entries[ip], " ")
+end
+act("write_file", { path = "/etc/hosts",
+                    content = table.concat(hosts, "\n") .. "\n" })
+
+-- #94: optional os-release override; the distro file stays untouched
+-- when neither field is declared. Declaring either replaces the WHOLE
+-- file (VERSION_ID &c are not synthesized — add them via files if a
+-- consumer needs them). Values are quoted with \" escaping.
+if conf.system.os_pretty_name or conf.system.os_id then
+    local function osq(s) return (s:gsub('(["\\])', '\\%1')) end
+    local osrel = { 'NAME="' .. osq(conf.system.os_pretty_name or conf.system.os_id) .. '"' }
+    if conf.system.os_id then
+        osrel[#osrel + 1] = 'ID="' .. osq(conf.system.os_id) .. '"'
+    end
+    if conf.system.os_pretty_name then
+        osrel[#osrel + 1] = 'PRETTY_NAME="' .. osq(conf.system.os_pretty_name) .. '"'
+    end
+    act("write_file", { path = "/etc/os-release",
+                        content = table.concat(osrel, "\n") .. "\n" })
+end
+
 -- serial console: backend-owned inittab (alpine baselayout ships the
 -- getty line COMMENTED OUT, so OpenRC boots fine but nothing ever reads
 -- the serial line: silent boot ending with no login prompt).
@@ -389,7 +420,8 @@ for sname, srv in pairs(conf.services or {}) do
     if srv.enable and srv.connections then
         for cname, c in pairs(srv.connections) do
             nets[#nets + 1] = { service = sname, name = cname, type = c.type,
-                                ssid = c.ssid, psk = c.psk }
+                                ssid = c.ssid, psk = c.psk,
+                                ipv4 = c.ipv4, ipv6 = c.ipv6, match = c.match }
         end
     end
 end

@@ -106,7 +106,17 @@ recipe in [IR.md](IR.md)); the executor must install exactly those.
   dict (layers merge by name), wifi REQUIRES a psk secret reference, and
   a literal psk string is a schema error — raw secrets are inexpressible
   in config and never reach the IR. Executor renders NetworkManager
-  keyfiles (identical format on all 3 families). Static IPs TODO.
+  keyfiles (identical format on all 3 families). Connections only work
+  under an enabled `networkmanager` service (validate enforces both).
+  Static addressing per family: `ipv4`/`ipv6 = { addresses = {...},
+  gateway = "...", dns = {...}, domains = {...} }` (block presence
+  switches that family from DHCP to manual; `addresses` required).
+  Device binding: `match = { name = "eth0" }` or `match = { mac = "..." }`.
+  Identity files: `/etc/hosts` is always managed (localhost baseline +
+  `system.host_entries = { ["192.168.50.2"] = { "nas.local" } }`);
+  `system.os_pretty_name` / `system.os_id` override `/etc/os-release`
+  (unset = distro default untouched; declared = whole-file replacement,
+  VERSION_ID &c are not synthesized).
 - **Boot/storage**: grub EFI (systemd-boot on the Arch hosts); ext4 and
   btrfs (plus vfat/swap) — btrfs subvolumes via `subvol`/`subvolumes`/
   `default_subvol`, and the real hosts (`hosts/new/eszkoz`) run `@` at `/`

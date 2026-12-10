@@ -8,8 +8,6 @@
 local M = {}
 
 M.name = "deb"
-M.repo_types = { deb = true }
-M.init = "systemd" -- systemctl enable <unit>
 
 -- Debian has no "base" meta; the bootstrap set is composed here.
 M.base_packages = { "apt", "systemd", "tzdata" }

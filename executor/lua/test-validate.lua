@@ -374,4 +374,96 @@ return {
 ]])
 assert(has("$.repos.aur.helper: missing required field"), "aur repo without helper should fail")
 
+-- #94: static addressing, interface binding, hosts/os-release identity keys
+local function scratch_file(name, body)
+    local f = assert(io.open(name, "w"))
+    f:write(body)
+    f:close()
+    return name
+end
+
+must_pass({ "../../example/eszkoz/system.lua",
+    scratch_file("_scratch_net1.lua", [[
+return {
+    system = {
+        host_entries = { ["192.168.50.2"] = { "nas.local", "nas" } },
+        os_pretty_name = "Kodos Test",
+        os_id = "kodos-test",
+    },
+    services = { networkmanager = { connections = { wired = {
+        type = "ethernet",
+        match = { name = "eth0" },
+        ipv4 = { addresses = { "10.0.0.5/24" }, gateway = "10.0.0.1",
+                 dns = { "1.1.1.1", "8.8.8.8" }, domains = { "lab" } },
+        ipv6 = { addresses = { "fd00::5/64" } },
+    } } } },
+}
+]]) }, "static network + identity keys")
+os.remove("_scratch_net1.lua")
+
+has = scratch_layer("_scratch_net2.lua", [[
+return {
+    services = { networkmanager = { connections = { wired = {
+        type = "ethernet",
+        ipv4 = { gateway = "10.0.0.1" },
+    } } } },
+}
+]])
+assert(has("addresses"), "ipv4 block without addresses not caught")
+
+has = scratch_layer("_scratch_net3.lua", [[
+return {
+    services = { networkmanager = { connections = { wired = {
+        type = "ethernet",
+        ipvs = { addresses = { "10.0.0.5/24" } },
+    } } } },
+}
+]])
+assert(has("unknown key"), "typo'd connection key not caught")
+
+has = scratch_layer("_scratch_net4.lua", [[
+return {
+    services = { ssh = { connections = { wired = { type = "ethernet" } } } },
+}
+]])
+assert(has("connections are only supported on the networkmanager service"),
+       "connections under a non-networkmanager service not caught")
+
+has = scratch_layer("_scratch_net5.lua", [[
+return {
+    services = { networkmanager = { enable = false,
+        connections = { wired = { type = "ethernet" } } } },
+}
+]])
+assert(has("connections declared but the service is not enabled"),
+       "connections without enable not caught")
+
+has = scratch_layer("_scratch_net6.lua", [[
+return {
+    system = { host_entries = { ["192.168.50.2"] = "nas.local" } },
+}
+]])
+assert(has("192.168.50.2"), "host_entries scalar value not caught")
+
+has = scratch_layer("_scratch_net7.lua", [[
+return {
+    services = { networkmanager = { connections = { wired = {
+        type = "ethernet",
+        ipv4 = { addresses = {} },
+    } } } },
+}
+]])
+assert(has("at least one address"),
+       "empty addresses list not caught (silent no-op manual profile)")
+
+has = scratch_layer("_scratch_net8.lua", [[
+return {
+    services = { networkmanager = { connections = { wired = {
+        type = "ethernet",
+        match = { mac = "00:11:22:33:44:5Z" },
+    } } } },
+}
+]])
+assert(has("mac must be"), "malformed mac not caught")
+
 print("PASS: schema validation (clean configs + AUR validation test)")

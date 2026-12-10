@@ -1113,6 +1113,42 @@ func connUUID(name string) string {
 	return u[0:8] + "-" + u[8:12] + "-" + u[12:16] + "-" + u[16:20] + "-" + u[20:32]
 }
 
+// nmFamily renders one NM address-family keyfile section. Absent config
+// -> method=auto (DHCP, unchanged default). Present -> method=manual with
+// indexed addresses and semicolon-joined lists, per nm-settings-keyfile(5)
+// (address1=..., gateway=, dns=a;b;, dns-search=lab;).
+func nmFamily(family string, cfg any) string {
+	m, ok := cfg.(map[string]any)
+	if !ok {
+		return "[" + family + "]\nmethod=auto\n"
+	}
+	var b strings.Builder
+	b.WriteString("[" + family + "]\nmethod=manual\n")
+	addrs, _ := m["addresses"].([]any)
+	for i, a := range addrs {
+		s, _ := a.(string)
+		fmt.Fprintf(&b, "address%d=%s\n", i+1, s)
+	}
+	if gw, _ := m["gateway"].(string); gw != "" {
+		b.WriteString("gateway=" + gw + "\n")
+	}
+	for _, f := range []struct{ key, prop string }{
+		{"dns", "dns"}, {"domains", "dns-search"},
+	} {
+		list, _ := m[f.key].([]any)
+		if len(list) == 0 {
+			continue
+		}
+		parts := make([]string, 0, len(list))
+		for _, x := range list {
+			s, _ := x.(string)
+			parts = append(parts, s)
+		}
+		b.WriteString(f.prop + "=" + strings.Join(parts, ";") + ";\n")
+	}
+	return b.String()
+}
+
 func (e *executor) configureNetwork(act map[string]any) error {
 	list, _ := act["connections"].([]any)
 	for _, item := range list {
@@ -1123,9 +1159,17 @@ func (e *executor) configureNetwork(act map[string]any) error {
 			return fmt.Errorf("configure_network: malformed connection entry")
 		}
 		var nmType, body string
+		// #94: match.mac binds the profile to a device MAC via the type
+		// section (nmcli's type-specific `mac`); match.name becomes
+		// [connection] interface-name below.
+		match, _ := c["match"].(map[string]any)
+		mac, _ := match["mac"].(string)
 		switch ctype {
 		case "ethernet":
 			nmType = "802-3-ethernet"
+			if mac != "" {
+				body = "\n[802-3-ethernet]\nmac-address=" + mac + "\n"
+			}
 		case "wifi":
 			nmType = "802-11-wireless"
 			ssid, _ := c["ssid"].(string)
@@ -1135,7 +1179,12 @@ func (e *executor) configureNetwork(act map[string]any) error {
 			if !ok {
 				return fmt.Errorf("configure_network %s: secret %q not in secrets store", name, key)
 			}
-			body = fmt.Sprintf("\n[wifi]\nssid=%s\nmode=infrastructure\n\n[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n", ssid, psk)
+			macLine := ""
+			if mac != "" {
+				macLine = "mac-address=" + mac + "\n"
+			}
+			body = fmt.Sprintf("\n[wifi]\n%sssid=%s\nmode=infrastructure\n\n[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n",
+				macLine, ssid, psk)
 		default:
 			return fmt.Errorf("configure_network %s: unknown type %q", name, ctype)
 		}
@@ -1146,8 +1195,13 @@ func (e *executor) configureNetwork(act map[string]any) error {
 		if !kodosUUIDRe.MatchString(uuid) {
 			return fmt.Errorf("configure_network %s: internal bug, bad uuid %q", name, uuid)
 		}
-		content := fmt.Sprintf("[connection]\nid=%s\nuuid=%s\ntype=%s\n\n[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n%s",
-			name, uuid, nmType, body)
+		connBlock := fmt.Sprintf("[connection]\nid=%s\nuuid=%s\ntype=%s\n", name, uuid, nmType)
+		if ifname, _ := match["name"].(string); ifname != "" {
+			connBlock += "interface-name=" + ifname + "\n"
+		}
+		content := connBlock + "\n" +
+			nmFamily("ipv4", c["ipv4"]) + "\n" +
+			nmFamily("ipv6", c["ipv6"]) + body
 		p := filepath.Join(e.s.chroot, "/etc/NetworkManager/system-connections", name+".nmconnection")
 		os.Remove(p) // never append onto an existing 0600 file
 		// parent at vanilla mode 0755 (MkdirAll would otherwise stamp 0700
