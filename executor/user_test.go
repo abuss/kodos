@@ -1982,10 +1982,10 @@ func TestUserStoreGC(t *testing.T) {
 
 	writeGen(1, `{"keepme":{"version":"1"},"olddep":{"version":"2"}}`)
 	writeGen(2, `{"keepme":{"version":"1"}}`)
-	mkEntry(store, "keepme", "1") // referenced → kept
-	mkEntry(store, "keepme", "0") // older version, unreferenced → collected
-	mkEntry(store, "olddep", "2") // referenced by gen 1 → kept
-	mkEntry(store, "orphan", "9") // ephemeral shell leftover → collected
+	mkEntry(store, "keepme", "1")    // referenced → kept
+	mkEntry(store, "keepme", "0")    // older version, unreferenced → collected
+	mkEntry(store, "olddep", "2")    // referenced by gen 1 → kept
+	mkEntry(store, "orphan", "9")    // ephemeral shell leftover → collected
 	mkEntry(store, "orphanpkg", "3") // sole version → pkg dir dropped too
 
 	if err := gcUserStore(genRoot, store); err != nil {
@@ -2186,5 +2186,49 @@ func TestStageUserFilesLinkAndFetchSrc(t *testing.T) {
 		"a": {Path: ".p", Content: "1"}, "b": {Path: ".p", Content: "2"},
 	}, dir, home); err == nil {
 		t.Error("two entries claiming the same path must error")
+	}
+}
+
+// #47: file-writing settings (rc files, ssh config) — whole-content writes
+// at HOME-relative paths, mode enforced even over a pre-existing file.
+func TestRunUserSettingsFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.MkdirAll(filepath.Join(home, ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".ssh", "config"),
+		[]byte("stale\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := runUserSettings([]userSetting{
+		{Writer: "ssh", Path: ".ssh/config", Content: "Host x\n", Mode: "0600"},
+		{Writer: "zsh", Path: ".zshrc", Content: "export A=1\n"},
+	})
+	if err != nil {
+		t.Fatalf("runUserSettings: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(home, ".ssh", "config"))
+	if err != nil || string(got) != "Host x\n" {
+		t.Errorf("ssh config: %q err %v", got, err)
+	}
+	if fi, err := os.Stat(filepath.Join(home, ".ssh", "config")); err != nil ||
+		fi.Mode().Perm() != 0o600 {
+		t.Errorf("ssh config mode: %v err %v", fi.Mode(), err)
+	}
+	if _, err := os.ReadFile(filepath.Join(home, ".zshrc")); err != nil {
+		t.Errorf("zshrc missing: %v", err)
+	}
+	if fi, err := os.Stat(filepath.Join(home, ".zshrc")); err != nil ||
+		fi.Mode().Perm() != 0o644 {
+		t.Errorf("default mode: %v err %v", fi.Mode(), err)
+	}
+	// path escapes stay out
+	for _, bad := range []string{"../evil", "/etc/passwd"} {
+		if err := runUserSettings([]userSetting{
+			{Writer: "x", Path: bad, Content: "pwn"},
+		}); err == nil {
+			t.Errorf("path %q must be rejected", bad)
+		}
 	}
 }

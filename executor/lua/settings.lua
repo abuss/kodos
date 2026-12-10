@@ -5,11 +5,14 @@
 -- the freshly activated profile), and the plan stays inspectable. Adding a
 -- tool = register a handler here; config keeps declaring data, never commands.
 --
--- HOW TO REGISTER A WRITER (example: ssh config):
---   1. handler(config_subtree) -> action list. One argv vector per setting,
---      argv NOT a shell string (quoting stays the tool's problem); emit
---      deterministic order (sort keys). error(msg, 0) for unrepresentable
---      values — the message already carries the config.* path.
+-- HOW TO REGISTER A WRITER:
+--   1. handler(config_subtree) -> action list. Two action shapes:
+--      argv tools (one argv vector per setting, argv NOT a shell string —
+--      quoting stays the tool's problem) or file writes (writer="file" with
+--      path/content/mode, HOME-relative — see ssh_handler). Emit
+--      deterministic order (sort keys; preserve declaration order when the
+--      tool is order-sensitive). error(msg, 0) for unrepresentable values —
+--      the message already carries the config.* path.
 --   2. Flags: tolerant = missing tool/schema is a printed SKIP, not a failed
 --      apply (true for anything a headless box lacks); dbus = needs a
 --      session bus (wrapped in dbus-run-session when applying without one).
@@ -118,11 +121,92 @@ local function git_handler(cfg)
     return actions
 end
 
+-- rc file writers (#47): the config OWNS the whole file — a content write,
+-- never an append, so applies converge idempotently. Local additions belong
+-- in the config or a files seed (the ownership note in #47).
+local function rc_handler(ns, rcname)
+    return function(cfg)
+        local keys = {}
+        for k in pairs(cfg or {}) do keys[#keys + 1] = k end
+        table.sort(keys)
+        if #keys ~= 1 or keys[1] ~= rcname then
+            error("config." .. ns .. ": expected only '" .. rcname .. "', got: "
+                .. table.concat(keys, ", "), 0)
+        end
+        local lines = cfg[rcname]
+        if type(lines) ~= "table" or not is_array(lines) then
+            error("config." .. ns .. "." .. rcname .. ": expected a line list", 0)
+        end
+        local parts = {}
+        for i, ln in ipairs(lines) do
+            if type(ln) ~= "string" then
+                error("config." .. ns .. "." .. rcname .. "[" .. i
+                    .. "]: expected a string line", 0)
+            end
+            parts[i] = ln
+        end
+        return { {
+            writer = "file",
+            path = "." .. rcname, -- HOME-relative; Go joins $HOME
+            content = table.concat(parts, "\n") .. (#parts > 0 and "\n" or ""),
+            mode = "0644",
+        } }
+    end
+end
+
+-- ssh client config: host blocks in DECLARATION order (ssh is
+-- first-match-wins — reordering changes behaviour), option keys sorted for
+-- a deterministic plan. 0600: ssh refuses loose-permission configs.
+local function ssh_handler(cfg)
+    if type(cfg) ~= "table" or next(cfg) == nil then
+        error("config.ssh: expected { hosts = { ... } }", 0)
+    end
+    local keys = {}
+    for k in pairs(cfg) do keys[#keys + 1] = k end
+    table.sort(keys)
+    if #keys ~= 1 or keys[1] ~= "hosts" then
+        error("config.ssh: expected only 'hosts', got: " .. table.concat(keys, ", "), 0)
+    end
+    local hosts = cfg.hosts
+    if type(hosts) ~= "table" or not is_array(hosts) then
+        error("config.ssh.hosts: expected a list", 0)
+    end
+    local blocks = {}
+    for i, h in ipairs(hosts) do
+        if type(h) ~= "table" or type(h.host) ~= "string" or h.host == "" then
+            error("config.ssh.hosts[" .. i
+                .. "]: expected { host = \"...\", options = { ... } }", 0)
+        end
+        local lines = { "Host " .. h.host }
+        local okeys = {}
+        for k in pairs(h.options or {}) do okeys[#okeys + 1] = k end
+        table.sort(okeys)
+        for _, k in ipairs(okeys) do
+            local v = h.options[k]
+            if type(v) ~= "string" and type(v) ~= "number" and type(v) ~= "boolean" then
+                error("config.ssh.hosts[" .. i .. "].options." .. k
+                    .. ": scalar values only", 0)
+            end
+            lines[#lines + 1] = "    " .. k .. " " .. tostring(v)
+        end
+        blocks[#blocks + 1] = table.concat(lines, "\n")
+    end
+    return { {
+        writer = "file",
+        path = ".ssh/config",
+        content = table.concat(blocks, "\n\n") .. (#blocks > 0 and "\n" or ""),
+        mode = "0600",
+    } }
+end
+
 -- registration is the extension point: one entry per config.* namespace.
 local registry = {}
 function M.register(namespace, handler) registry[namespace] = handler end
 M.register("dconf", dconf_handler)
 M.register("git", git_handler)
+M.register("zsh", rc_handler("zsh", "zshrc"))
+M.register("bash", rc_handler("bash", "bashrc"))
+M.register("ssh", ssh_handler)
 
 -- actions(config_table) -> ordered action list, namespaces sorted for a
 -- deterministic plan. Unknown namespace = loud (config itself is free-form

@@ -58,13 +58,52 @@ type userFetch struct {
 }
 
 // userSetting is one settings action emitted by userconf.lua's settings
-// registry: a ready argv vector plus how to run it. The Go side never
-// interprets the tool, only the argv (see runUserSettings).
+// registry: either a ready argv vector or a whole-file write. The Go side
+// never interprets the tool, only the argv or the file (see
+// runUserSettings).
 type userSetting struct {
 	Writer   string   `json:"writer"`
 	Argv     []string `json:"argv"`
 	Tolerant bool     `json:"tolerant"`
 	Dbus     bool     `json:"dbus"`
+	Path     string   `json:"path,omitempty"` // file writer: HOME-relative
+	Content  string   `json:"content,omitempty"`
+	Mode     string   `json:"mode,omitempty"` // octal text, default 0644
+}
+
+// writeUserSettingFile runs a file-writing action (#47): whole-content
+// write at a HOME-relative path, so applies converge idempotently (rc
+// files and ssh config are the config's to own — never appended to).
+// Parent dirs are created 0700; mode is enforced even over a
+// pre-existing file (ssh refuses loose-permission configs).
+func writeUserSettingFile(s userSetting) error {
+	home := os.Getenv("HOME")
+	if home == "" {
+		return fmt.Errorf("settings %s: HOME is not set", s.Writer)
+	}
+	if filepath.IsAbs(s.Path) || strings.Contains(s.Path, "..") {
+		return fmt.Errorf("settings %s: path must be HOME-relative without '..': %s",
+			s.Writer, s.Path)
+	}
+	mode := os.FileMode(0o644)
+	if s.Mode != "" {
+		m, err := strconv.ParseUint(s.Mode, 8, 32)
+		if err != nil {
+			return fmt.Errorf("settings %s: bad mode %q", s.Writer, s.Mode)
+		}
+		mode = os.FileMode(m)
+	}
+	dest := filepath.Join(home, s.Path)
+	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+		return fmt.Errorf("settings %s: %w", s.Writer, err)
+	}
+	if err := os.WriteFile(dest, []byte(s.Content), mode); err != nil {
+		return fmt.Errorf("settings %s: %w", s.Writer, err)
+	}
+	if err := os.Chmod(dest, mode); err != nil { // WriteFile skips perms on existing files
+		return fmt.Errorf("settings %s: %w", s.Writer, err)
+	}
+	return nil
 }
 
 // runUserSettings executes settings actions after the farm is active, so the
@@ -77,6 +116,12 @@ type userSetting struct {
 // instead of failing the apply.
 func runUserSettings(settings []userSetting) error {
 	for _, s := range settings {
+		if s.Path != "" { // file writer: no argv involved
+			if err := writeUserSettingFile(s); err != nil {
+				return err
+			}
+			continue
+		}
 		if len(s.Argv) == 0 {
 			return fmt.Errorf("settings %s: empty argv", s.Writer)
 		}
