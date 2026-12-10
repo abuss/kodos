@@ -8,8 +8,6 @@
 local M = {}
 
 M.name = "alpine"
-M.repo_types = { apk = true } -- repos.base.type picks this backend
-M.init = "openrc" -- enable mechanism: rc-update add <unit> <runlevel>
 
 -- Packages the base system always needs, never listed in user config.
 M.base_packages = { "alpine-base", "openrc", "dbus",
@@ -98,8 +96,6 @@ ttyS0::respawn:/sbin/getty -L 115200 ttyS0 vt100
 # Stuff to do before rebooting
 ::shutdown:/sbin/openrc shutdown
 ]]
-
-M.rc_conf = { unicode = "YES" } -- needs a unicode console font too
 
 -- Services: keyed by the config's neutral service name -> OpenRC reality.
 -- enable/runlevel/packages are the generator's job; settings writers

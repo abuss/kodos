@@ -1406,14 +1406,6 @@ func (e *executor) syncMutatedEtc(walkEtc, srcEtc string) error {
 	return nil
 }
 
-func mustRel(base, target string) string {
-	r, err := filepath.Rel(base, target)
-	if err != nil {
-		return strings.TrimPrefix(target, base+"/")
-	}
-	return r
-}
-
 func (e *executor) chrootExecScript(dir, relPath string) error {
 	if dir == e.s.chroot {
 		if err := e.ensureChrootMounts(); err != nil {

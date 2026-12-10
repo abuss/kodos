@@ -1,11 +1,9 @@
 package main
 
 import (
-	"archive/tar"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,31 +11,14 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/klauspost/compress/zstd"
 )
 
 func fixturePkgTzst(t *testing.T) []byte {
 	t.Helper()
-	var buf bytes.Buffer
-	zw, err := zstd.NewWriter(&buf)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tw := tar.NewWriter(zw)
-	add := func(name string, mode int64, content string) {
-		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: mode,
-			Size: int64(len(content)), Typeflag: tar.TypeReg}); err != nil {
-			t.Fatal(err)
-		}
-		io.WriteString(tw, content)
-	}
-	add(".PKGINFO", 0o644, "pkgname = hello\npkgver = 1.0-1\n")
-	add("usr/bin/hello", 0o755, "x")
-	add("etc/hello.conf", 0o644, "c")
-	tw.Close()
-	zw.Close()
-	return buf.Bytes()
+	return tzstFixture(t,
+		tzstMember{".PKGINFO", 0o644, "pkgname = hello\npkgver = 1.0-1\n"},
+		tzstMember{"usr/bin/hello", 0o755, "x"},
+		tzstMember{"etc/hello.conf", 0o644, "c"})
 }
 
 func TestUnpackArchStream(t *testing.T) {

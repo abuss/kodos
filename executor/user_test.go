@@ -15,8 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/klauspost/compress/zstd"
 )
 
 // config user files may carry src = <file>: userconf.lua ships the bytes
@@ -1680,31 +1678,6 @@ func TestUserShellPlan(t *testing.T) {
 
 // ---- #48: user-level AUR, flatpak, prune guard ----
 
-// writeAurZst writes a makepkg-style artifact fixture (.PKGINFO + payload).
-func writeAurZst(t *testing.T, path, pkginfo, bin string) {
-	t.Helper()
-	var buf bytes.Buffer
-	zw, err := zstd.NewWriter(&buf)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tw := tar.NewWriter(zw)
-	add := func(name string, mode int64, content string) {
-		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: mode,
-			Size: int64(len(content)), Typeflag: tar.TypeReg}); err != nil {
-			t.Fatal(err)
-		}
-		io.WriteString(tw, content)
-	}
-	add(".PKGINFO", 0o644, pkginfo)
-	add("usr/bin/"+bin, 0o755, "#!/bin/sh\necho hi\n")
-	tw.Close()
-	zw.Close()
-	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestUserBuildAur(t *testing.T) {
 	tmp := t.TempDir()
 	buildRoot := filepath.Join(tmp, "build")
@@ -1712,7 +1685,9 @@ func TestUserBuildAur(t *testing.T) {
 	name := "fakeaur"
 
 	art := filepath.Join(tmp, name+"-1.0-1-x86_64.pkg.tar.zst")
-	writeAurZst(t, art, "pkgname = fakeaur\npkgver = 1.0-1\narch = x86_64\n", name)
+	writeTzstArtifact(t, art,
+		tzstMember{".PKGINFO", 0o644, "pkgname = fakeaur\npkgver = 1.0-1\narch = x86_64\n"},
+		tzstMember{"usr/bin/" + name, 0o755, "#!/bin/sh\necho hi\n"})
 
 	// Shims stand in for the host tools: git no-ops (the clone dir is
 	// pre-populated), makepkg drops the artifact fixture into its cwd and
