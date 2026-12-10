@@ -175,3 +175,56 @@ func TestStageConfig(t *testing.T) {
 		t.Fatal("hidden dir must not be staged into /etc/kodos")
 	}
 }
+
+// #93: target-disk discovery must see the FULL config tree (entry +
+// required modules + layers), not just the top-level file's text.
+func TestConfigTreeDevice(t *testing.T) {
+	dir := t.TempDir()
+	mk := func(rel, body string) {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// module-layered entry: the device lives in a required module
+	mk("modules/filesystems.lua",
+		`return { disk0 = { device = "/dev/sda", type = "gpt" } }`)
+	mk("layered-entry.lua",
+		`local fs = require("modules.filesystems")
+return { storage = { devices = fs } }`)
+	if got := configTreeDevice(filepath.Join(dir, "layered-entry.lua"),
+		nil, dir); got != "/dev/sda" {
+		t.Errorf("layered config: got %q, want /dev/sda", got)
+	}
+	// a device declared in a LAYER (entry itself has no storage)
+	mk("bare-entry.lua", `return { system = { host_name = "x" } }`)
+	mk("storage-layer.lua",
+		`return { storage = { devices = { disk0 = { device = "/dev/vdb" } } } }`)
+	if got := configTreeDevice(filepath.Join(dir, "bare-entry.lua"),
+		[]string{filepath.Join(dir, "storage-layer.lua")}, dir); got != "/dev/vdb" {
+		t.Errorf("layer: got %q, want /dev/vdb", got)
+	}
+	// ambiguous: two distinct disks -> nothing (the --device flag disambiguates)
+	mk("two-disks.lua",
+		`return { storage = { devices = {
+			disk0 = { device = "/dev/sda" }, disk1 = { device = "/dev/sdb" } } } }`)
+	if got := configTreeDevice(filepath.Join(dir, "two-disks.lua"),
+		nil, dir); got != "" {
+		t.Errorf("ambiguous: got %q, want empty", got)
+	}
+	// no storage at all
+	mk("no-storage.lua", `return { system = { host_name = "x" } }`)
+	if got := configTreeDevice(filepath.Join(dir, "no-storage.lua"),
+		nil, dir); got != "" {
+		t.Errorf("no storage: got %q, want empty", got)
+	}
+	// broken config: discovery must degrade gracefully, not crash install
+	mk("broken.lua", `return { syntax error !!!`)
+	if got := configTreeDevice(filepath.Join(dir, "broken.lua"),
+		nil, dir); got != "" {
+		t.Errorf("broken config: got %q, want empty", got)
+	}
+}
