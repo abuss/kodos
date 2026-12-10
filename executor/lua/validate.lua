@@ -97,6 +97,15 @@ end
 -- ====== the schema of the dialect ======
 local strlist = { array_of = "string" }
 local tagged_list = { array_of = "tagged" }
+-- one address family (ipv4/ipv6) of a connection: NM keyfile method=manual.
+-- gateway is per-family (NM stores it under the family section); domains
+-- become dns-search. Lists render semicolon-joined in the keyfile.
+local ip_spec = { record = {
+    addresses = strlist,
+    gateway = { optional = "string" },
+    dns = { optional = strlist },
+    domains = { optional = strlist },
+} }
 
 -- fetch entries: repos downloaded to ~/.kodos/fetch/<name> before user file
 -- staging; files entries then reference them with the fetch: prefix (link
@@ -124,6 +133,16 @@ local service_spec = {
             -- psk MUST be a secret reference: a literal string fails this
             -- check, so raw secrets can never enter config or the IR.
             psk = { optional = { record = { secret = "string" } } },
+            -- static addressing (#94): block presence switches NM from
+            -- DHCP (method=auto) to manual; addresses is required inside
+            -- the block so method=manual can never be a silent no-op.
+            ipv4 = { optional = ip_spec },
+            ipv6 = { optional = ip_spec },
+            -- device binding: interface name, or MAC via the type section
+            match = { optional = { record = {
+                name = { optional = "string" },
+                mac = { optional = "string" },
+            } } },
         } } } },
     },
     extra = "scalar",
@@ -198,6 +217,11 @@ M.schema = {
             keyboard_layout = { optional = { record = { layout = "string" } } },
             console_keymap = { optional = "string" },
             serial_console = { optional = "bool" },
+            -- #94: managed /etc/hosts extras (ip -> names) and an optional
+            -- os-release override; unset fields leave distro defaults alone.
+            host_entries = { optional = { dict_of = strlist } },
+            os_pretty_name = { optional = "string" },
+            os_id = { optional = "string" },
         } },
 
         services = { optional = { dict_of = service_spec } },
@@ -342,6 +366,20 @@ function M.validate(conf)
     local errs = {}
     check(conf, M.schema, "$", errs)
     -- cross-field rules the shape checker cannot express
+    -- #94: connections converge to NM keyfiles nobody reads unless the
+    -- service is the backend's networkmanager and actually enabled; catch
+    -- both silent-drop shapes here instead of at boot.
+    for sname, srv in pairs(conf.services or {}) do
+        if type(srv) == "table" and srv.connections and next(srv.connections) then
+            if sname ~= "networkmanager" then
+                errs[#errs + 1] = "$.services." .. sname
+                    .. ": connections are only supported on the networkmanager service"
+            elseif not srv.enable then
+                errs[#errs + 1] = "$.services." .. sname
+                    .. ": connections declared but the service is not enabled (enable = true)"
+            end
+        end
+    end
     for rname, r in pairs(conf.repositories or {}) do
         if type(r) == "table" and type(r.url) == "string"
            and not r.url:match("^file:///") then
