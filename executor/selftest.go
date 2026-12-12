@@ -891,6 +891,8 @@ func selftestHookSweep() {
 //   - etc/bmarker written by pkgB's #!/bin/sh hook (proves /bin/sh available
 //     in-sweep before pkgB's hook runs — busybox hook creates it first)
 //   - checkGenRunnable passes
+//   - arch .INSTALL (function library) replayed by the sweep: post_install ran
+//     with $1 = the store version key
 //   - negative: without the busybox link-hook, pkgB's #!/bin/sh exec fails
 //     and runPostInstalls returns an error
 func selftestHookSweepNS() {
@@ -1048,6 +1050,77 @@ func selftestHookSweepNS() {
 		e4 := &executor{s: s, meta: meta3, hookRunlevels: map[string]bool{}}
 		err4 := e4.runPostInstalls(genDir3, toInstall2)
 		check(err4 != nil, "shipped-etc negative: hook greps for absent marker must fail, got nil")
+	}
+
+	// (c) alpm hook sweep: fixture .hook files under the gen tree's
+	// usr/share/libalpm/hooks. runAlpmHookSweep must run Install-triggered
+	// Execs in file-name order, warn and CONTINUE past the broken hook
+	// (both marker lines still land), and never run the Remove-only or the
+	// curated (systemctl) Exec. Also asserts arch .INSTALL replay inside the
+	// same sweep: the dispatch trailer runs post_install with $1 = version.
+	{
+		// Restore the busybox link hook so /bin/sh exists in the fresh gen tree.
+		check(os.WriteFile(filepath.Join(storeDir, "busybox", "1.0", ".post-install"), []byte(bbHook), 0o755) == nil,
+			"restore busybox hook for alpm-hook fixture")
+
+		genDir4 := filepath.Join(chroot, "kod", "generation", "4")
+		for _, d := range []string{"bin", "sbin", "etc", "tmp", "usr/share/libalpm/hooks"} {
+			check(os.MkdirAll(filepath.Join(genDir4, d), 0o755) == nil, "mkdir gen4/"+d)
+		}
+		check(os.WriteFile(filepath.Join(genDir4, "bin", "busybox"), src, 0o755) == nil, "gen4 busybox")
+		stageMuslInterp(genDir4)
+
+		// arch .INSTALL replay: store entry at store/<pkg>/<version>/.INSTALL
+		// (flat tar: .PKGINFO/.INSTALL/payload all at the entry root) holding
+		// ONLY a function library. No shebang → chrootExecScript fails, the
+		// chrootSh fallback runs it, and the dispatch trailer must call
+		// post_install with the store version key as $1.
+		// The dispatch's `>/dev/null` guards need a /dev: unshare -r gives no
+		// mount namespace, so ensureGenChrootMounts cannot rbind one (and a
+		// REAL dev dir in the tree would make that rbind hard-fail). Emulate
+		// it: a symlinked /dev whose target resolves only INSIDE the chroot
+		// (isRealDir Lstats, so the mount attempt stays skipped) plus a
+		// regular-file /dev/null, which is all the redirects require.
+		check(os.MkdirAll(filepath.Join(genDir4, "fake-dev"), 0o755) == nil, "mkdir gen4/fake-dev")
+		check(os.WriteFile(filepath.Join(genDir4, "fake-dev", "null"), nil, 0o666) == nil, "gen4 fake /dev/null")
+		check(os.Symlink("/fake-dev", filepath.Join(genDir4, "dev")) == nil, "gen4 /dev link")
+		check(os.MkdirAll(filepath.Join(storeDir, "archPkg", "2.4.0-1"), 0o755) == nil, "mkdir store/archPkg")
+		check(os.WriteFile(filepath.Join(storeDir, "archPkg", "2.4.0-1", ".INSTALL"),
+			[]byte("post_install() { echo \"$1\" > /etc/installmarker; }\n"), 0o755) == nil,
+			"write archPkg .INSTALL")
+
+		meta4 := &metadata{Generation: 4}
+		e5 := &executor{s: s, meta: meta4, hookRunlevels: map[string]bool{}}
+		toInstall4 := map[string]string{"busybox": "1.0", "archPkg": "2.4.0-1"}
+		check(e5.runPostInstalls(genDir4, toInstall4) == nil, "gen4 post-install sweep must succeed")
+		imarker, _ := os.ReadFile(filepath.Join(genDir4, "etc", "installmarker"))
+		check(strings.TrimSpace(string(imarker)) == "2.4.0-1",
+			"arch .INSTALL post_install must run with $1 = the store version key, got %q", string(imarker))
+
+		hooks4 := filepath.Join(genDir4, "usr/share/libalpm/hooks")
+		check(os.WriteFile(filepath.Join(hooks4, "00-first.hook"),
+			[]byte("[Trigger]\nOperation = Install\nTarget = usr/share/first/*\n\n[Action]\nWhen = PostTransaction\nExec = /bin/sh -c 'echo first >> /hookorder'\n"), 0o644) == nil,
+			"write 00-first.hook")
+		check(os.WriteFile(filepath.Join(hooks4, "40-broken.hook"),
+			[]byte("[Trigger]\nOperation = Install\n\n[Action]\nExec = /bin/definitely-not-here\n"), 0o644) == nil,
+			"write 40-broken.hook")
+		check(os.WriteFile(filepath.Join(hooks4, "90-second.hook"),
+			[]byte("[Trigger]\nOperation = Install\nTarget = usr/share/first/*\n\n[Action]\nWhen = PostTransaction\nExec = /bin/sh -c 'echo second >> /hookorder'\n"), 0o644) == nil,
+			"write 90-second.hook")
+		check(os.WriteFile(filepath.Join(hooks4, "remove-only.hook"),
+			[]byte("[Trigger]\nType = Package\nOperation = Remove\nTarget = gone\n\n[Action]\nExec = /bin/sh -c 'touch /SHOULD_NOT_EXIST'\n"), 0o644) == nil,
+			"write remove-only.hook")
+		check(os.WriteFile(filepath.Join(hooks4, "curated.hook"),
+			[]byte("[Trigger]\nOperation = Install\n\n[Action]\nExec = /usr/bin/systemctl --system restart foo.service\n"), 0o644) == nil,
+			"write curated.hook")
+
+		e5.runAlpmHookSweep(genDir4) // no error return: the sweep cannot fail an apply
+
+		order, _ := os.ReadFile(filepath.Join(genDir4, "hookorder"))
+		check(string(order) == "first\nsecond\n",
+			"hookorder must hold first then second (order kept, sweep continued past 40-broken), got %q", string(order))
+		_, snErr := os.Lstat(filepath.Join(genDir4, "SHOULD_NOT_EXIST"))
+		check(os.IsNotExist(snErr), "remove-only hook (and the curated systemctl one) must never execute")
 	}
 
 	fmt.Println("PASS: executor selftest (hook-sweep intra-/bin/sh dependency, positive+negative)")

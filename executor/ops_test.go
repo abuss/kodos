@@ -6,8 +6,11 @@ package main
 // into it. Walking a tree onto itself must be a no-op, and a genuine copy must
 // still land (dirs 0755, files 0644).
 import (
+	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -244,5 +247,81 @@ func TestStaleSwapVsRealFS(t *testing.T) {
 	}
 	if mkswapDestroysRealFS("swap") || mkswapDestroysRealFS("") {
 		t.Fatal("swap-or-empty swap partitions are fine")
+	}
+}
+
+// runPostInstalls replays arch .INSTALL scriptlets. An arch .INSTALL is a
+// FUNCTION LIBRARY: sourcing it runs nothing, so archInstallDispatch appends a
+// pacman-style trailer that calls pre_install/post_install with the full
+// pkgver-rel as $1. The composed script is plain POSIX sh — the host /bin/sh
+// runs it, no chroot needed for these.
+func TestArchInstallDispatchRunsPostInstall(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "marker")
+	content := []byte("post_install() { echo \"$1\" > \"" + marker + "\"; }\n")
+	script := filepath.Join(dir, "install.sh")
+	if err := os.WriteFile(script, archInstallDispatch(content, "1:3.24.52-2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("/bin/sh", script).CombinedOutput(); err != nil {
+		t.Fatalf("composed .INSTALL failed: %v: %s", err, out)
+	}
+	got, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("post_install never ran: %v", err)
+	}
+	if strings.TrimSpace(string(got)) != "1:3.24.52-2" {
+		t.Fatalf("$1 = %q, want the full pkgver-rel 1:3.24.52-2", got)
+	}
+}
+
+// Only pre_install defined: the command -v guard runs it and the missing
+// post_install is skipped without an error.
+func TestArchInstallDispatchRunsPreInstallOnly(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "marker")
+	content := []byte("pre_install() { echo \"$1\" > \"" + marker + "\"; }\n")
+	script := filepath.Join(dir, "install.sh")
+	if err := os.WriteFile(script, archInstallDispatch(content, "2.4.0-1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("/bin/sh", script).CombinedOutput(); err != nil {
+		t.Fatalf("pre_install-only .INSTALL failed: %v: %s", err, out)
+	}
+	got, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("pre_install never ran: %v", err)
+	}
+	if strings.TrimSpace(string(got)) != "2.4.0-1" {
+		t.Fatalf("$1 = %q, want 2.4.0-1", got)
+	}
+}
+
+// Neither install function (e.g. only post_upgrade): the guards hold, the
+// script exits 0 and writes nothing — a library that has nothing to do at
+// create time must not fail the apply.
+func TestArchInstallDispatchNoInstallFunctions(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "marker")
+	content := []byte("post_upgrade() { echo upgrade > \"" + marker + "\"; }\n")
+	script := filepath.Join(dir, "install.sh")
+	if err := os.WriteFile(script, archInstallDispatch(content, "1.0-1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("/bin/sh", script).CombinedOutput(); err != nil {
+		t.Fatalf("no-op .INSTALL must exit 0, got: %v: %s", err, out)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("post_upgrade must not run at create time (marker err=%v)", err)
+	}
+}
+
+// A real .INSTALL may start with a #!/bin/sh shebang (it stays executable in
+// the store entry) and chrootExecScript execs it directly — so the original
+// bytes must come through verbatim, byte for byte, shebang still line 1.
+func TestArchInstallDispatchKeepsOriginalBytes(t *testing.T) {
+	content := []byte("#!/bin/sh\n# real .INSTALL body\npost_install() { :; }\n")
+	if out := archInstallDispatch(content, "9-9"); !bytes.HasPrefix(out, content) {
+		t.Fatalf("composed script must start with the original bytes, got %q", out)
 	}
 }

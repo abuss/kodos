@@ -623,6 +623,21 @@ func userApply(args []string) error {
 		return err
 	}
 
+	// Make the freshly activated tree (and the caches the replay below is
+	// about to build inside it) visible to GLib BEFORE any settings action
+	// runs: odin's apply ended in `SKIP dconf: No schemas installed` ×35
+	// because runUserSettings ran before gschemas.compiled existed and GLib
+	// could not see ~/.local/usr/share at all. GLib's own defaults stay
+	// appended — dropping /usr/local/share:/usr/share stops system schemas
+	// resolving.
+	userShare := filepath.Join(home, ".local", "usr", "share")
+	xdg := userShare + ":/usr/local/share:/usr/share"
+	if old := os.Getenv("XDG_DATA_DIRS"); old != "" {
+		xdg += ":" + old
+	}
+	os.Setenv("XDG_DATA_DIRS", xdg)
+	runUserHookReplay(filepath.Join(home, ".local", "usr"))
+
 	if err := os.WriteFile(filepath.Join(home, ".kodos", "environment"),
 		[]byte(environmentLine()), 0644); err != nil {
 		return err
@@ -1127,19 +1142,68 @@ func activateUserUsr(home, genRoot string) error {
 	return os.Symlink(filepath.Join(genRoot, "current", "usr"), path)
 }
 
-// environmentLine renders ~/.kodos/environment: static PATH, LD_LIBRARY_PATH
-// and GI_TYPELIB_PATH lines aimed at the generation's merged usr trees
-// (~/.local/usr/**, retargeted by the alias flip), so the file never changes
-// across apply/rollback. GI_TYPELIB_PATH is not vanity: girepository does not
-// search prefix-relative for a libgirepository living outside /usr (odin:
-// gi.require_version("GtkSource","4") fails without it). The ${VAR:+...}
+// runUserHookReplay rebuilds the cache databases the desktop stack reads from
+// the USER tree, using that tree's own tools (<usrTree>/bin, i.e. the
+// profile's /usr/bin): gsettings/dconf schemas, icon caches, the desktop
+// database, and the MIME database. User twin of the system alpm hook sweep,
+// but deliberately NOT a sweep: .hook Exec lines carry absolute /usr/...
+// argument paths, which would have to be rewritten to the user tree before
+// they could run there — and gdk-pixbuf-query-loaders is excluded even
+// though its hook passes every filter, because its cache path and loader
+// paths are compiled-in /usr values: at user level it would rebuild the
+// SYSTEM pixbuf cache, not the profile's. A tool that is not in the tree is
+// skipped silently (no profile ships every rebuilder); one that fails is
+// warned about and the rest continue — a cache rebuild must never fail an
+// apply.
+//
+// ponytail: hardcoded four; parse <usrTree>/share/libalpm/hooks/*.hook and
+// rewrite the absolute args if this set outgrows itself.
+func runUserHookReplay(usrTree string) {
+	run := func(tool string, args ...string) {
+		bin := filepath.Join(usrTree, "bin", tool)
+		if !lexists(bin) {
+			return
+		}
+		cmd := exec.Command(bin, args...)
+		cmd.Env = append(os.Environ(), "PKGSYSTEM_ENABLE_FSYNC=0")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			fmt.Printf("WARNING: user hook %s: %v: %s (continuing)\n", tool, err, strings.TrimSpace(string(out)))
+		}
+	}
+	if dir := filepath.Join(usrTree, "share", "glib-2.0", "schemas"); lexists(dir) {
+		run("glib-compile-schemas", dir)
+	}
+	dirs, _ := filepath.Glob(filepath.Join(usrTree, "share", "icons", "*"))
+	for _, dir := range dirs {
+		if lexists(filepath.Join(dir, "index.theme")) {
+			run("gtk-update-icon-cache", "-q", dir)
+		}
+	}
+	if dir := filepath.Join(usrTree, "share", "applications"); lexists(dir) {
+		run("update-desktop-database", "--quiet", dir)
+	}
+	if dir := filepath.Join(usrTree, "share", "mime"); lexists(dir) {
+		run("update-mime-database", dir)
+	}
+}
+
+// environmentLine renders ~/.kodos/environment: static PATH, LD_LIBRARY_PATH,
+// GI_TYPELIB_PATH and XDG_DATA_DIRS lines aimed at the generation's merged
+// usr trees (~/.local/usr/**, retargeted by the alias flip), so the file
+// never changes across apply/rollback. GI_TYPELIB_PATH is not vanity:
+// girepository does not search prefix-relative for a libgirepository living
+// outside /usr (odin: gi.require_version("GtkSource","4") fails without it).
+// XDG_DATA_DIRS puts the user share dir FIRST but keeps GLib's own defaults
+// (/usr/local/share:/usr/share) appended — dropping them stops system
+// schemas resolving. The ${VAR:+...}
 // guards matter: an empty path element means the current directory to POSIX
 // shells and to the dynamic linker alike. A missing PATH dir is harmless, so
 // REFUSED .local/usr needs no special case.
 func environmentLine() string {
 	return "export PATH=\"$HOME/.local/usr/bin:$HOME/.local/usr/local/bin${PATH:+:$PATH}\"\n" +
 		"export LD_LIBRARY_PATH=\"$HOME/.local/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\n" +
-		"export GI_TYPELIB_PATH=\"$HOME/.local/usr/lib/girepository-1.0${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}\"\n"
+		"export GI_TYPELIB_PATH=\"$HOME/.local/usr/lib/girepository-1.0${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}\"\n" +
+		"export XDG_DATA_DIRS=\"$HOME/.local/usr/share:/usr/local/share:/usr/share${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}\"\n"
 }
 
 // userGenerations lists the canonical numeric generation dirs under genRoot,
