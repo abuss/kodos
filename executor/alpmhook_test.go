@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -89,7 +90,7 @@ Target = linux
 [Action]
 Description = Updating linux initcpios...
 When = PostTransaction
-Exec = /usr/bin/mkinitcpio -p linux
+Exec = /usr/share/libalpm/scripts/mkinitcpio install
 NeedsTargets
 `
 
@@ -115,7 +116,7 @@ func TestParseAlpmHook(t *testing.T) {
 		{
 			name:      "mkinitcpio: second Trigger block triggers",
 			content:   mkinitcpioInstallHook,
-			wantExecs: []string{"/usr/bin/mkinitcpio -p linux"},
+			wantExecs: []string{"/usr/share/libalpm/scripts/mkinitcpio install"},
 			wantTrig:  true,
 		},
 		{
@@ -209,18 +210,26 @@ func TestCollectAlpmHookExecs(t *testing.T) {
 
 	want := []hookExec{
 		{name: "00-first.hook", exec: "/usr/bin/glib-compile-schemas /usr/share/glib-2.0/schemas"},
-		{name: "90-second.hook", exec: "/usr/bin/mkinitcpio -p linux"},
+		{name: "90-second.hook", exec: "/usr/share/libalpm/scripts/mkinitcpio install"},
 	}
 	assertHookExecs(t, collectAlpmHookExecs(dir), want)
 
-	// An unreadable hook is warned about and skipped, never fatal.
-	// (Valid as an unprivileged user; root would still read it.)
-	broken := filepath.Join(dir, "broken.hook")
-	writeHook("broken.hook", systemdSysusersHook)
-	if err := os.Chmod(broken, 0); err != nil {
+	// An unreadable hook is warned about and skipped, never fatal. A
+	// directory named *.hook makes os.ReadFile fail with EISDIR for any
+	// uid (chmod-0 would be a no-op as root), and the warning must name
+	// the hook, not just silently drop it.
+	if err := os.Mkdir(filepath.Join(dir, "broken.hook"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	assertHookExecs(t, collectAlpmHookExecs(dir), want)
+	var got []hookExec
+	out, _ := runCaptured(t, func() error {
+		got = collectAlpmHookExecs(dir)
+		return nil
+	})
+	assertHookExecs(t, got, want)
+	if !strings.Contains(out, "WARNING: hook broken.hook:") {
+		t.Errorf("unreadable-hook warning not surfaced:\n%s", out)
+	}
 }
 
 func assertHookExecs(t *testing.T, got, want []hookExec) {
