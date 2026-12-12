@@ -1188,9 +1188,13 @@ func (e *executor) genChrootSh(script string) error {
 	return cmd.Run()
 }
 
-// runPostInstalls executes package .pre-install/.post-install scripts
-// chrooted into the generation tree, at CREATE time (main.go). The gen
-// tree gets proper API filesystem mounts (/proc,/dev,/sys,/run) for the
+// runPostInstalls executes package scriptlets chrooted into the generation
+// tree, at CREATE time (main.go): Alpine's .pre-install/.post-install files
+// AND arch's .INSTALL function libraries (archInstallDispatch). Scriptlets run
+// with CWD = the install root (`/` inside the chroot: chrootSh/chrootExecScript
+// set cmd.Dir), because they use root-relative paths — archlinux-keyring's
+// post_install touches usr/bin/pacman-key.
+// The gen tree gets proper API filesystem mounts (/proc,/dev,/sys,/run) for the
 // duration of the hook sweep: busybox's post-install calls
 // `/bin/busybox --install -s` which creates all applet symlinks including
 // /sbin/init, /bin/sh, etc.; openrc's post-install uses /bin/sh; kernel
@@ -1198,7 +1202,8 @@ func (e *executor) genChrootSh(script string) error {
 // leaving an unrunnable generation. Mounts are torn down unconditionally
 // after the sweep (rprivate-first, umount -R, same discipline as
 // umountChroot). The scripts live in the store (outside the gen tree),
-// so each is staged at <genDir>/tmp/.kodos-hook-<pkg>-<kind>.sh (0755),
+// so each is staged at <genDir>/tmp/.kodos-hook-<pkg>-<kind>.sh (0755) —
+// the arch .INSTALL dispatch at <genDir>/tmp/.kodos-install-<pkg>.sh —
 // executed, then removed.
 func (e *executor) runPostInstalls(genDir string, toInstall map[string]string) error {
 	names := make([]string, 0, len(toInstall))
@@ -1235,21 +1240,26 @@ func (e *executor) runPostInstalls(genDir string, toInstall map[string]string) e
 				return err
 			}
 			name := ".kodos-hook-" + p + "-" + strings.TrimPrefix(kind, ".") + ".sh"
-			staged := filepath.Join(genDir, "tmp", name)
-			if err := os.WriteFile(staged, content, 0o755); err != nil {
+			if err := e.stageAndRunScript(genDir, name, kind[1:]+": "+p, content); err != nil {
+				return fmt.Errorf("%s %s: %w", kind[1:], p, err)
+			}
+		}
+		// arch: .INSTALL sits at the store-entry root (flat tar: .PKGINFO,
+		// .INSTALL, payload all together, see unpackArchStream) and is a
+		// FUNCTION LIBRARY — sourcing it runs nothing — so replay it through
+		// the pacman-style dispatch trailer. Their scriptlets need only
+		// /bin/sh, which the busybox-first sweep already provides (and the
+		// chrootSh fallback covers it), so the existing order stands.
+		if script := filepath.Join(e.s.store(), p, toInstall[p], ".INSTALL"); lexists(script) {
+			content, err := os.ReadFile(script)
+			if err != nil {
 				return err
 			}
-			fmt.Printf("%s: %s\n", kind[1:], p)
-			err = e.chrootExecScript(genDir, "/tmp/"+name)
-			if err != nil {
-				// shebang-less or non-exec script: plain sh fallback (/bin/sh
-				// exists by now if busybox ran)
-				if err2 := e.chrootSh(genDir, "/tmp/"+name); err2 != nil {
-					os.Remove(staged)
-					return fmt.Errorf("%s %s: %w", kind[1:], p, err)
-				}
+			name := ".kodos-install-" + p + ".sh"
+			if err := e.stageAndRunScript(genDir, name, ".install: "+p,
+				archInstallDispatch(content, toInstall[p])); err != nil {
+				return fmt.Errorf(".install %s: %w", p, err) // hard-fail: Alpine parity
 			}
-			os.Remove(staged)
 		}
 	}
 	hooked := e.snapshotRunlevels(genDir)
@@ -1275,6 +1285,49 @@ func (e *executor) runPostInstalls(genDir string, toInstall map[string]string) e
 		return fmt.Errorf("system home dirs: %w", err)
 	}
 	return nil
+}
+
+// stageAndRunScript is the one stage→exec→fallback body shared by the apk
+// scriptlet loop and the arch .INSTALL branch: write content 0755 at
+// <genDir>/tmp/<name>, print the progress line, exec it in the gen chroot
+// (shebang path), and on failure retry it through chrootSh — the fallback for
+// shebang-less or non-exec scripts (/bin/sh exists by now if busybox ran). The
+// staged file is removed on every path; a script that fails BOTH paths returns
+// the original exec error, so the caller wraps it with its own context.
+func (e *executor) stageAndRunScript(genDir, name, progress string, content []byte) error {
+	staged := filepath.Join(genDir, "tmp", name)
+	if err := os.WriteFile(staged, content, 0o755); err != nil {
+		return err
+	}
+	fmt.Println(progress)
+	err := e.chrootExecScript(genDir, "/tmp/"+name)
+	if err != nil {
+		if err2 := e.chrootSh(genDir, "/tmp/"+name); err2 != nil {
+			os.Remove(staged)
+			return err
+		}
+	}
+	os.Remove(staged)
+	return nil
+}
+
+// archInstallDispatch composes an arch .INSTALL store-entry scriptlet into a
+// runnable script. pacman never executes an .INSTALL: it sources it (defining
+// pre_install/post_install/post_upgrade...) and calls the functions itself with
+// the full pkgver-rel as $1. So kodos appends that dispatch trailer, keeping
+// the original bytes first and verbatim — a leading #!/bin/sh shebang still
+// resolves when chrootExecScript execs the staged file.
+func archInstallDispatch(content []byte, version string) []byte {
+	trailer := fmt.Sprintf(`
+# kodos: an arch .INSTALL is a function library; pacman sources it and calls
+# the functions with the full pkgver-rel as $1. kodos rebuilds a fresh
+# generation every apply, so the install functions are always the right
+# ones — there is no upgrade in this model.
+for kodos_fn in pre_install post_install; do
+	if command -v "$kodos_fn" >/dev/null 2>&1; then "$kodos_fn" '%s'; fi
+done
+`, version)
+	return append(content, []byte(trailer)...)
 }
 
 // checkGenRunnable asserts the generation tree has the minimum boot-critical
