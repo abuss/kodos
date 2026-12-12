@@ -1255,9 +1255,111 @@ func TestActivateUserUsrForeignLink(t *testing.T) {
 func TestEnvironmentLine(t *testing.T) {
 	want := "export PATH=\"$HOME/.local/usr/bin:$HOME/.local/usr/local/bin${PATH:+:$PATH}\"\n" +
 		"export LD_LIBRARY_PATH=\"$HOME/.local/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\n" +
-		"export GI_TYPELIB_PATH=\"$HOME/.local/usr/lib/girepository-1.0${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}\"\n"
+		"export GI_TYPELIB_PATH=\"$HOME/.local/usr/lib/girepository-1.0${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}\"\n" +
+		"export XDG_DATA_DIRS=\"$HOME/.local/usr/share:/usr/local/share:/usr/share${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}\"\n"
 	if got := environmentLine(); got != want {
 		t.Errorf("environmentLine = %q, want %q", got, want)
+	}
+}
+
+// TestRunUserHookReplay drives the user-level replay with #!/bin/sh stubs
+// under a temp usr tree, logging "tool args" to an absolute path: every
+// rebuilder that exists runs against the tree's own share dirs, icon caches
+// rebuild only for dirs holding index.theme, a missing tool is skipped
+// silently, and a failing tool warns without stopping the rest.
+func TestRunUserHookReplay(t *testing.T) {
+	root := t.TempDir()
+	logPath := filepath.Join(root, "hook.log")
+	putTool := func(tool, body string) {
+		t.Helper()
+		p := filepath.Join(root, "bin", tool)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	logBody := func(tool string) string {
+		return fmt.Sprintf("printf '%%s %%s\\n' \"%s\" \"$*\" >> %s\n", tool, logPath)
+	}
+	for _, tool := range []string{"glib-compile-schemas", "gtk-update-icon-cache",
+		"update-desktop-database", "update-mime-database"} {
+		putTool(tool, logBody(tool))
+	}
+	for _, dir := range []string{"share/glib-2.0/schemas", "share/applications",
+		"share/mime", "share/icons/hicolor", "share/icons/empty"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "share/icons/hicolor/index.theme"),
+		[]byte("[Icon Theme]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	readLog := func() string {
+		b, err := os.ReadFile(logPath)
+		if err != nil {
+			return ""
+		}
+		return string(b)
+	}
+
+	_, err := runCaptured(t, func() error { runUserHookReplay(root); return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := readLog()
+	for _, want := range []string{
+		"glib-compile-schemas " + filepath.Join(root, "share/glib-2.0/schemas") + "\n",
+		"gtk-update-icon-cache -q " + filepath.Join(root, "share/icons/hicolor") + "\n",
+		"update-desktop-database --quiet " + filepath.Join(root, "share/applications") + "\n",
+		"update-mime-database " + filepath.Join(root, "share/mime") + "\n",
+	} {
+		if !strings.Contains(log, want) {
+			t.Errorf("hook log missing %q, got:\n%s", want, log)
+		}
+	}
+	if strings.Contains(log, filepath.Join(root, "share/icons/empty")) {
+		t.Errorf("icon dir without index.theme got an icon cache run:\n%s", log)
+	}
+
+	// missing tool: skipped silently, no panic, no new line.
+	if err := os.Remove(filepath.Join(root, "bin", "update-mime-database")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(logPath); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runCaptured(t, func() error { runUserHookReplay(root); return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "update-mime-database") {
+		t.Errorf("missing tool mentioned: %q", out)
+	}
+	if log := readLog(); strings.Contains(log, "update-mime-database") {
+		t.Errorf("missing tool ran anyway:\n%s", log)
+	}
+
+	// failing tool: warns, remaining hooks still run.
+	putTool("glib-compile-schemas", "exit 3\n")
+	if err := os.Remove(logPath); err != nil {
+		t.Fatal(err)
+	}
+	out, err = runCaptured(t, func() error { runUserHookReplay(root); return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "WARNING: user hook glib-compile-schemas") {
+		t.Errorf("failing hook not warned about: %q", out)
+	}
+	log = readLog()
+	for _, want := range []string{"gtk-update-icon-cache", "update-desktop-database"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("hook %s skipped after an earlier one failed:\n%s", want, log)
+		}
 	}
 }
 
