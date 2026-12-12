@@ -428,14 +428,22 @@ func (e *executor) run(act map[string]any) error {
 				return fmt.Errorf("activate_generation: locale-gen: %w", err)
 			}
 		}
-		// Arch's pacman install hooks (systemd-sysusers.hook,
-		// systemd-tmpfiles.hook) never run: the executor installs packages
-		// directly, bypassing pacman. Run their payload once against the
-		// LIVE activated root, after the flip (they need the final /etc).
-		// Missing on targets: base groups (disk, utmp, systemd-journal,
-		// kvm...) unresolvable -> the system's own udev/tmpfiles/login
-		// plumbing fails at boot.
+		// Arch's pacman install hooks never run: the executor installs
+		// packages directly, bypassing pacman. Everything they ship is
+		// replayed generically at the end of this block (runAlpmHookSweep,
+		// Exec lines verbatim from the hook files) against the LIVE
+		// activated root, after the flip (they need the final /etc). Parity,
+		// not a fix: desktop-file-utils ships /usr/bin/update-desktop-database
+		// --quiet with no dir argument, exactly what this block used to run.
+		// Only the hooks whose payload kodos must own stay curated here, and
+		// they run first.
 		if e.meta.Distro == "arch" {
+			// The boot-critical pair the sweep deliberately skips: sysusers
+			// is NOT WARNING-tolerant, because base's groups (disk, utmp,
+			// systemd-journal, kvm...) uncreated leave the system's own
+			// udev/tmpfiles/login plumbing broken at boot. The packaged
+			// tmpfiles hook runs a broader --create than the /run,/var
+			// prefixes kodos owns, so the restricted form stays here.
 			if err := e.chrootSh(e.s.chroot, "systemd-sysusers"); err != nil {
 				return fmt.Errorf("activate_generation: systemd-sysusers: %w", err)
 			}
@@ -443,54 +451,20 @@ func (e *executor) run(act map[string]any) error {
 				"systemd-tmpfiles --create --prefix=/run --prefix=/var"); err != nil {
 				fmt.Printf("WARNING: systemd-tmpfiles --create: %v (continuing)\n", err)
 			}
-			// Same hook-skip gap: the packaged /etc/ssl/certs/ca-certificates.crt
-			// is only a symlink into etc/ca-certificates/extracted/, which
-			// update-ca-trust (p11-kit) materializes — its alpm hook is what
-			// we skip, so git/curl die with "error adding trust anchors"
-			// (odin 2026-11-26). Idempotent; silent no-op without the package.
+			// No 2026 Arch package ships an icon-cache hook (gtk3/gtk4/adwaita/hicolor checked), so this one stays curated.
 			if err := e.chrootSh(e.s.chroot,
-				"command -v update-ca-trust >/dev/null || exit 0; update-ca-trust"); err != nil {
-				fmt.Printf("WARNING: update-ca-trust: %v (continuing)\n", err)
+				"command -v gtk-update-icon-cache >/dev/null || exit 0; "+
+					"for d in /usr/share/icons/*/; do [ -e \"$d/index.theme\" ] && "+
+					"gtk-update-icon-cache -q \"$d\"; done; exit 0"); err != nil {
+				fmt.Printf("WARNING: gtk-update-icon-cache: %v (continuing)\n", err)
 			}
-			// glib2's alpm hook compiles the GSettings schema cache; skipped
-			// like the rest -> GNOME/COSMIC apps die on gschemas.compiled
-			// (odin desktop report, 2026-11-26). Idempotent; harmless
-			// without glib.
-			if err := e.chrootSh(e.s.chroot,
-				"command -v glib-compile-schemas >/dev/null || exit 0; "+
-					"glib-compile-schemas /usr/share/glib-2.0/schemas"); err != nil {
-				fmt.Printf("WARNING: glib-compile-schemas: %v (continuing)\n", err)
-			}
-			// gdk-pixbuf2's loader cache (loaders.cache) is built by its
-			// skipped alpm hook: without it gdk decodes NO image, so every
-			// icon is blank ("Could not load a pixbuf from icon theme",
-			// odin 2026-11-27). Same command as the hook; idempotent.
-			if err := e.chrootSh(e.s.chroot,
-				"command -v gdk-pixbuf-query-loaders >/dev/null || exit 0; "+
-					"gdk-pixbuf-query-loaders --update-cache"); err != nil {
-				fmt.Printf("WARNING: gdk-pixbuf-query-loaders: %v (continuing)\n", err)
-			}
-			// The desktop cache hooks alpm also runs (all skipped here):
-			// icon-theme caches (gtk-update-icon-cache.hook script),
-			// application MIME/desktop db, and the shared-mime db that
-			// nautilus "file type" columns and open-with rely on. All
-			// idempotent rebuilds; no-op without the tools.
-			for _, hook := range []struct{ desc, cmd string }{
-				{"gtk-update-icon-cache",
-					"command -v gtk-update-icon-cache >/dev/null || exit 0; " +
-						"for d in /usr/share/icons/*/; do [ -e \"$d/index.theme\" ] && " +
-						"gtk-update-icon-cache -q \"$d\"; done; exit 0"},
-				{"update-desktop-database",
-					"command -v update-desktop-database >/dev/null || exit 0; " +
-						"update-desktop-database --quiet"},
-				{"update-mime-database",
-					"command -v update-mime-database >/dev/null || exit 0; " +
-						"PKGSYSTEM_ENABLE_FSYNC=0 update-mime-database /usr/share/mime"},
-			} {
-				if err := e.chrootSh(e.s.chroot, hook.cmd); err != nil {
-					fmt.Printf("WARNING: %s: %v (continuing)\n", hook.desc, err)
-				}
-			}
+			// Generic replay of the alpm transaction hooks the packages ship
+			// (schemas, mime/desktop dbs, ca trust, gio/gtk module caches, hwdb…):
+			// kodos never runs pacman, so nothing else would. Absolute Exec paths,
+			// chrooted into the live root (its /usr bind is the new gen tree),
+			// idempotent rebuilds, never fatal: a missing cache is a degraded app,
+			// not an unbootable machine.
+			e.runAlpmHookSweep(e.s.chroot)
 		}
 		return nil
 	case "create_user":
