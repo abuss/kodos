@@ -9,8 +9,8 @@ import (
 
 // alpmhook.go — Arch's /usr/share/libalpm/hooks/*.hook files. pacman runs
 // them after every transaction; kodos installs packages itself and never
-// invokes pacman, so nothing else would ever run them. This file only parses
-// and filters; the runner lives elsewhere.
+// invokes pacman, so nothing else would ever run them. This file parses,
+// filters, and replays them.
 //
 // Two filters, both load-bearing:
 //   - Operation filter: run a hook iff SOME Operation in its [Trigger]
@@ -111,4 +111,17 @@ func collectAlpmHookExecs(hooksDir string) []hookExec {
 		}
 	}
 	return out
+}
+
+// runAlpmHookSweep replays the collected Execs, each via chrootSh into dir.
+// At activation it runs against the live root, whose /usr bind points at the
+// new generation tree, so the hooks see exactly what the transaction just
+// shipped. A hook error can never fail an apply: warn and continue with the
+// next Exec (same discipline as collectAlpmHookExecs' read warnings).
+func (e *executor) runAlpmHookSweep(dir string) {
+	for _, h := range collectAlpmHookExecs(filepath.Join(dir, "usr/share/libalpm/hooks")) {
+		if err := e.chrootSh(dir, h.exec); err != nil {
+			fmt.Printf("WARNING: hook %s: %v (continuing)\n", h.name, err)
+		}
+	}
 }

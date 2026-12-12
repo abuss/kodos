@@ -1050,5 +1050,53 @@ func selftestHookSweepNS() {
 		check(err4 != nil, "shipped-etc negative: hook greps for absent marker must fail, got nil")
 	}
 
+	// (c) alpm hook sweep: fixture .hook files under the gen tree's
+	// usr/share/libalpm/hooks. runAlpmHookSweep must run Install-triggered
+	// Execs in file-name order, warn and CONTINUE past the broken hook
+	// (both marker lines still land), and never run the Remove-only or the
+	// curated (systemctl) Exec.
+	{
+		// Restore the busybox link hook so /bin/sh exists in the fresh gen tree.
+		check(os.WriteFile(filepath.Join(storeDir, "busybox", "1.0", ".post-install"), []byte(bbHook), 0o755) == nil,
+			"restore busybox hook for alpm-hook fixture")
+
+		genDir4 := filepath.Join(chroot, "kod", "generation", "4")
+		for _, d := range []string{"bin", "sbin", "etc", "tmp", "usr/share/libalpm/hooks"} {
+			check(os.MkdirAll(filepath.Join(genDir4, d), 0o755) == nil, "mkdir gen4/"+d)
+		}
+		check(os.WriteFile(filepath.Join(genDir4, "bin", "busybox"), src, 0o755) == nil, "gen4 busybox")
+		stageMuslInterp(genDir4)
+
+		meta4 := &metadata{Generation: 4}
+		e5 := &executor{s: s, meta: meta4, hookRunlevels: map[string]bool{}}
+		toInstall4 := map[string]string{"busybox": "1.0"}
+		check(e5.runPostInstalls(genDir4, toInstall4) == nil, "gen4 post-install sweep must succeed")
+
+		hooks4 := filepath.Join(genDir4, "usr/share/libalpm/hooks")
+		check(os.WriteFile(filepath.Join(hooks4, "00-first.hook"),
+			[]byte("[Trigger]\nOperation = Install\nTarget = usr/share/first/*\n\n[Action]\nWhen = PostTransaction\nExec = /bin/sh -c 'echo first >> /hookorder'\n"), 0o644) == nil,
+			"write 00-first.hook")
+		check(os.WriteFile(filepath.Join(hooks4, "40-broken.hook"),
+			[]byte("[Trigger]\nOperation = Install\n\n[Action]\nExec = /bin/definitely-not-here\n"), 0o644) == nil,
+			"write 40-broken.hook")
+		check(os.WriteFile(filepath.Join(hooks4, "90-second.hook"),
+			[]byte("[Trigger]\nOperation = Install\nTarget = usr/share/first/*\n\n[Action]\nWhen = PostTransaction\nExec = /bin/sh -c 'echo second >> /hookorder'\n"), 0o644) == nil,
+			"write 90-second.hook")
+		check(os.WriteFile(filepath.Join(hooks4, "remove-only.hook"),
+			[]byte("[Trigger]\nType = Package\nOperation = Remove\nTarget = gone\n\n[Action]\nExec = /bin/sh -c 'touch /SHOULD_NOT_EXIST'\n"), 0o644) == nil,
+			"write remove-only.hook")
+		check(os.WriteFile(filepath.Join(hooks4, "curated.hook"),
+			[]byte("[Trigger]\nOperation = Install\n\n[Action]\nExec = /usr/bin/systemctl --system restart foo.service\n"), 0o644) == nil,
+			"write curated.hook")
+
+		e5.runAlpmHookSweep(genDir4) // no error return: the sweep cannot fail an apply
+
+		order, _ := os.ReadFile(filepath.Join(genDir4, "hookorder"))
+		check(string(order) == "first\nsecond\n",
+			"hookorder must hold first then second (order kept, sweep continued past 40-broken), got %q", string(order))
+		_, snErr := os.Lstat(filepath.Join(genDir4, "SHOULD_NOT_EXIST"))
+		check(os.IsNotExist(snErr), "remove-only hook (and the curated systemctl one) must never execute")
+	}
+
 	fmt.Println("PASS: executor selftest (hook-sweep intra-/bin/sh dependency, positive+negative)")
 }
