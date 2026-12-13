@@ -416,8 +416,12 @@ func (s *system) seedEtc(generation string, toInstall map[string]string, prevGen
 			if baseline != "" && lexists(baseline) && !sameContent(baseline, newSrc) {
 				dir := filepath.Dir(filepath.Join(etcDefault, rel))
 				base := filepath.Base(rel)
+				ext := ".apknew" // same distro switch as installEtc (#100)
+				if s.Distro == "arch" {
+					ext = ".pacnew"
+				}
 				for n := 1; ; n++ {
-					name := fmt.Sprintf("%s.apknew-%d", base, n)
+					name := fmt.Sprintf("%s%s-%d", base, ext, n)
 					if !lexists(filepath.Join(dir, name)) {
 						s.copyEtcEntry(newSrc, filepath.Join(dir, name))
 						fmt.Printf("config conflict: kept local edit of etc/%s; new default in etc_default/%s\n",
