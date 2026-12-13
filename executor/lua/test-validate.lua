@@ -466,4 +466,54 @@ return {
 ]])
 assert(has("mac must be"), "malformed mac not caught")
 
+-- #105: artifacts section
+has = scratch_layer("_scratch_art1.lua", [[
+return {
+    artifacts = {
+        { name = "mytool", src = "/home/u/build/mytool", sha256 = string.rep("ab", 32) },
+        { name = "corp", src = "https://ci.example.com/agent-1.4.2", sha256 = string.rep("cd", 32),
+          version = "1.4.2", into = "bin" },
+        { name = "hometool", src = "~/build/hometool", sha256 = string.rep("ef", 32) },
+    },
+}
+]])
+local ok, why = has("$.artifacts")
+assert(not ok, "good artifacts stanza rejected: " .. tostring(why))
+
+has = scratch_layer("_scratch_art2.lua", [[
+return { artifacts = { { name = "a", src = "/x/a" } } }
+]])
+assert(has("$.artifacts[1].sha256: missing required field"), "missing sha256 not caught")
+
+has = scratch_layer("_scratch_art3.lua", [[
+return { artifacts = { { name = "a", src = "/x/a", sha256 = "deadbeef" } } }
+]])
+assert(has("artifacts") and has("sha256"), "short sha not caught")
+
+has = scratch_layer("_scratch_art4.lua", [[
+return { artifacts = { { name = "a", src = "./rel/path", sha256 = string.rep("ab", 32) } } }
+]])
+assert(has("artifacts") and has("src"), "relative src not caught")
+
+has = scratch_layer("_scratch_art5.lua", [[
+return { artifacts = { { name = "a", src = "/x/a", sha256 = string.rep("ab", 32), into = "lib" } } }
+]])
+assert(has("artifacts") and has("into"), "bad into not caught")
+
+has = scratch_layer("_scratch_art6.lua", [[
+return {
+    packages = { { repo = "base", name = "mytool" } },
+    artifacts = { { name = "mytool", src = "/x/mytool", sha256 = string.rep("ab", 32) } },
+}
+]])
+assert(has("artifacts") and has("mytool"), "artifact/package name collision not caught")
+
+has = scratch_layer("_scratch_art7.lua", [[
+return { artifacts = {
+    { name = "dup", src = "/x/1", sha256 = string.rep("ab", 32) },
+    { name = "dup", src = "/x/2", sha256 = string.rep("cd", 32) },
+} }
+]])
+assert(has("artifacts") and has("dup"), "duplicate artifact names not caught")
+
 print("PASS: schema validation (clean configs + AUR validation test)")

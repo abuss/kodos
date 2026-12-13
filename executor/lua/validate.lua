@@ -273,6 +273,15 @@ M.schema = {
             mode = { optional = "string" },
         } } } },
 
+        -- #105: user-vouched sha256-pinned binaries (local path or URL).
+        -- sha256 is MANDATORY — the pin IS the version. src/into shapes and
+        -- name collisions are cross-checked in M.validate below.
+        artifacts = { optional = { array_of = { record = {
+            name = "string", src = "string", sha256 = "string",
+            version = { optional = "string" },
+            into = { optional = "string" },
+        } } } },
+
         -- optional desktop configuration: display manager and enabled desktops
         desktop = { optional = { record = {
             display_manager = "string",  -- e.g. "gdm", "sddm", "lightdm", "cosmic-greeter"
@@ -423,6 +432,41 @@ function M.validate(conf)
         end
     end
     walk_tagged(conf.packages or {}, "$.packages")
+    -- #105 artifacts: shapes the record cannot express + name collisions.
+    -- An artifact and a package both become pins in one map: two stanzas
+    -- sharing a name would silently drop one, so refuse the config instead.
+    local pkg_names = {}
+    for _, p in ipairs(conf.packages or {}) do
+        if type(p) == "table" and type(p.name) == "string" then pkg_names[p.name] = true end
+    end
+    local seen_art = {}
+    for i, a in ipairs(conf.artifacts or {}) do
+        if type(a) == "table" then
+            local ap = "$.artifacts[" .. i .. "]"
+            if type(a.sha256) == "string"
+               and not (#a.sha256 == 64 and a.sha256:match("^[0-9a-f]+$")) then
+                errs[#errs + 1] = ap .. ".sha256: must be 64 lowercase hex chars"
+            end
+            if type(a.src) == "string"
+               and not (a.src:match("^https://") or a.src:match("^/") or a.src:match("^~/")) then
+                errs[#errs + 1] = ap .. ".src: must be an https:// URL, an absolute path, "
+                    .. "or ~/... (got " .. a.src .. ")"
+            end
+            if a.into ~= nil and a.into ~= "bin" then
+                errs[#errs + 1] = ap .. '.into: only "bin" is supported (got ' .. tostring(a.into) .. ")"
+            end
+            if type(a.name) == "string" then
+                if seen_art[a.name] then
+                    errs[#errs + 1] = ap .. ".name: duplicate artifact name '" .. a.name .. "'"
+                end
+                seen_art[a.name] = true
+                if pkg_names[a.name] then
+                    errs[#errs + 1] = ap .. ".name: artifact '" .. a.name
+                        .. "' collides with a package name (both would be pins in one map)"
+                end
+            end
+        end
+    end
     -- generations.keep must be >= 1 if present
     if conf.generations and type(conf.generations.keep) == "number" then
         if conf.generations.keep < 1 then
