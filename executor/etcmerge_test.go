@@ -89,7 +89,7 @@ func sshAct() map[string]any {
 		"name":          "ssh",
 		"settings_file": "/etc/ssh/sshd_config",
 		"settings":      map[string]any{"permit_root_login": false, "port": float64(22)},
-		"packages":      []any{"openssh"},
+		"packages":      []any{"a-missing", "openssh"}, // a-missing: miss->continue pin
 	}
 }
 
@@ -114,7 +114,9 @@ func TestConfigureServiceMergesBaseline(t *testing.T) {
 
 func TestConfigureServiceNoBaselineFallback(t *testing.T) {
 	e, root := mergeExec(t) // no store entry seeded
-	if err := e.configureService(sshAct()); err != nil {
+	act := sshAct()
+	act["packages"] = []any{"a-missing"} // package absent from resolved+meta: full miss
+	if err := e.configureService(act); err != nil {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(filepath.Join(root, "etc/ssh/sshd_config"))
