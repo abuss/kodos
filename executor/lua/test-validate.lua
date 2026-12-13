@@ -516,4 +516,17 @@ return { artifacts = {
 ]])
 assert(has("artifacts") and has("dup"), "duplicate artifact names not caught")
 
+-- #105 user-side: validateUser runs the same artifact guards as the system
+local uerrs = validate.validateUser({ artifacts = { { name = "a", src = "./rel", sha256 = string.rep("ab", 32) } } })
+local function umsg(es) local t = {} for _, e in ipairs(es) do t[#t + 1] = e end return table.concat(t, " | ") end
+assert(umsg(uerrs):find("artifacts", 1, true) and umsg(uerrs):find("src", 1, true),
+       "user-side relative src not caught: " .. umsg(uerrs))
+uerrs = validate.validateUser({ artifacts = { { name = "a", src = "/x/a" } } })
+assert(umsg(uerrs):find("sha256", 1, true), "user-side missing sha256 not caught: " .. umsg(uerrs))
+uerrs = validate.validateUser({
+    packages = { { repo = "base", name = "dup" } },
+    artifacts = { { name = "dup", src = "/x/dup", sha256 = string.rep("ab", 32) } },
+})
+assert(umsg(uerrs):find("collides", 1, true), "user-side collision not caught: " .. umsg(uerrs))
+
 print("PASS: schema validation (clean configs + AUR validation test)")

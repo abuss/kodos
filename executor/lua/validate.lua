@@ -294,6 +294,41 @@ M.schema = {
 }
 
 -- returns a list of error strings (empty = config is schema-valid)
+-- #105 artifacts: shapes a record cannot express + name collisions. Shared
+-- by the system schema (M.validate) and the user profile (validateUser):
+-- both merge artifacts and packages into ONE pin map, so a shared name
+-- would silently drop one — refuse the config instead.
+local function check_artifacts(arts, pkg_names, prefix, errs)
+    local seen = {}
+    for i, a in ipairs(arts or {}) do
+        if type(a) == "table" then
+            local ap = prefix .. "[" .. i .. "]"
+            if type(a.sha256) == "string"
+               and not (#a.sha256 == 64 and a.sha256:match("^[0-9a-f]+$")) then
+                errs[#errs + 1] = ap .. ".sha256: must be 64 lowercase hex chars"
+            end
+            if type(a.src) == "string"
+               and not (a.src:match("^https://") or a.src:match("^/") or a.src:match("^~/")) then
+                errs[#errs + 1] = ap .. ".src: must be an https:// URL, an absolute path, "
+                    .. "or ~/... (got " .. a.src .. ")"
+            end
+            if a.into ~= nil and a.into ~= "bin" then
+                errs[#errs + 1] = ap .. '.into: only "bin" is supported (got ' .. tostring(a.into) .. ")"
+            end
+            if type(a.name) == "string" then
+                if seen[a.name] then
+                    errs[#errs + 1] = ap .. ".name: duplicate artifact name '" .. a.name .. "'"
+                end
+                seen[a.name] = true
+                if pkg_names[a.name] then
+                    errs[#errs + 1] = ap .. ".name: artifact '" .. a.name
+                        .. "' collides with a package name (both would be pins in one map)"
+                end
+            end
+        end
+    end
+end
+
 function M.validateUser(env)
     local repo_spec = { record = {
         type = { enum = { "apk", "arch" } },
@@ -314,9 +349,21 @@ function M.validateUser(env)
         repos = { optional = { dict_of = repo_spec } },
         config = { optional = "any" },   -- namespaces checked by settings dispatch
         fetch = { optional = { dict_of = fetch_spec } },
+        artifacts = { optional = { array_of = { record = {
+            name = "string", src = "string", sha256 = "string",
+            version = { optional = "string" },
+            into = { optional = "string" },
+        } } } },
     } }
     local errs = {}
     check(env, schema, "$", errs)
+
+    -- #105 artifacts cross-guards (see check_artifacts)
+    local upk = {}
+    for _, p in ipairs(env.packages or {}) do
+        if type(p) == "table" and type(p.name) == "string" then upk[p.name] = true end
+    end
+    check_artifacts(env.artifacts, upk, "$.artifacts", errs)
 
     -- fetch names become directory components under ~/.kodos/fetch, so they
     -- must stay simple single-path-segment names
@@ -432,41 +479,12 @@ function M.validate(conf)
         end
     end
     walk_tagged(conf.packages or {}, "$.packages")
-    -- #105 artifacts: shapes the record cannot express + name collisions.
-    -- An artifact and a package both become pins in one map: two stanzas
-    -- sharing a name would silently drop one, so refuse the config instead.
+    -- #105 artifacts cross-guards (see check_artifacts)
     local pkg_names = {}
     for _, p in ipairs(conf.packages or {}) do
         if type(p) == "table" and type(p.name) == "string" then pkg_names[p.name] = true end
     end
-    local seen_art = {}
-    for i, a in ipairs(conf.artifacts or {}) do
-        if type(a) == "table" then
-            local ap = "$.artifacts[" .. i .. "]"
-            if type(a.sha256) == "string"
-               and not (#a.sha256 == 64 and a.sha256:match("^[0-9a-f]+$")) then
-                errs[#errs + 1] = ap .. ".sha256: must be 64 lowercase hex chars"
-            end
-            if type(a.src) == "string"
-               and not (a.src:match("^https://") or a.src:match("^/") or a.src:match("^~/")) then
-                errs[#errs + 1] = ap .. ".src: must be an https:// URL, an absolute path, "
-                    .. "or ~/... (got " .. a.src .. ")"
-            end
-            if a.into ~= nil and a.into ~= "bin" then
-                errs[#errs + 1] = ap .. '.into: only "bin" is supported (got ' .. tostring(a.into) .. ")"
-            end
-            if type(a.name) == "string" then
-                if seen_art[a.name] then
-                    errs[#errs + 1] = ap .. ".name: duplicate artifact name '" .. a.name .. "'"
-                end
-                seen_art[a.name] = true
-                if pkg_names[a.name] then
-                    errs[#errs + 1] = ap .. ".name: artifact '" .. a.name
-                        .. "' collides with a package name (both would be pins in one map)"
-                end
-            end
-        end
-    end
+    check_artifacts(conf.artifacts, pkg_names, "$.artifacts", errs)
     -- generations.keep must be >= 1 if present
     if conf.generations and type(conf.generations.keep) == "number" then
         if conf.generations.keep < 1 then

@@ -39,6 +39,15 @@ type userPackage struct {
 	Version string `json:"version"`
 }
 
+// userArtifact — #105: a profile-vouched sha256-pinned binary; the stanza
+// IS the lock (no index, no resolution).
+type userArtifact struct {
+	Name    string `json:"name"`
+	Src     string `json:"src"`
+	Sha256  string `json:"sha256"`
+	Version string `json:"version"`
+}
+
 type userFile struct {
 	Path     string `json:"path"`
 	Content  string `json:"content"`
@@ -424,11 +433,12 @@ func userApply(args []string) error {
 		return fmt.Errorf("user config: %w", err)
 	}
 	var decoded struct {
-		Packages []userPackage        `json:"packages"`
-		Files    map[string]userFile  `json:"files"`
-		Fetch    map[string]userFetch `json:"fetch"`
-		Repos    []userRepoJSON       `json:"repos"`
-		Settings []userSetting        `json:"settings"`
+		Packages  []userPackage        `json:"packages"`
+		Files     map[string]userFile  `json:"files"`
+		Fetch     map[string]userFetch `json:"fetch"`
+		Repos     []userRepoJSON       `json:"repos"`
+		Settings  []userSetting        `json:"settings"`
+		Artifacts []userArtifact       `json:"artifacts"`
 	}
 	if err := json.Unmarshal([]byte(userOut), &decoded); err != nil {
 		return fmt.Errorf("parse user config: %w", err)
@@ -537,11 +547,40 @@ func userApply(args []string) error {
 			pins[name] = p
 		}
 	}
+	// #105: artifacts are their own lock — never index-locked, sha-pinned
+	// straight into the user store; stampUserUsr then hardlinks them into
+	// the farm like any package. A name that already has a pin (package,
+	// closure dep, aur) or repeats another artifact is a hard error: no
+	// last-write-wins between pins.
+	artSeen := map[string]bool{}
+	for _, art := range decoded.Artifacts {
+		if art.Name == "" || art.Src == "" || art.Sha256 == "" {
+			return fmt.Errorf("user artifacts: name/src/sha256 required")
+		}
+		if _, dup := pins[art.Name]; dup || artSeen[art.Name] {
+			return fmt.Errorf("user artifacts: %s collides with an existing package or artifact pin", art.Name)
+		}
+		artSeen[art.Name] = true
+		ver := artifactVersion(art.Version, art.Sha256)
+		if err := fetchArtifact(userStore, art.Name, ver, art.Src, art.Sha256); err != nil {
+			return err
+		}
+		pins[art.Name] = pkgPin{Version: ver, Checksum: art.Sha256, Repo: "artifact"}
+	}
 	for _, pkg := range uc.Packages {
 		// flatpak ids never pin (state, not store entries), and AUR names
 		// whose build failed already warned: print what actually has a pin.
 		if p, ok := pins[pkg.Name]; ok {
-			fmt.Printf("pin %s %s\n", pkg.Name, p.Version)
+			badge := ""
+			if p.Repo != "" {
+				badge = " [" + p.Repo + "]"
+			}
+			fmt.Printf("pin %s %s%s\n", pkg.Name, p.Version, badge)
+		}
+	}
+	for _, art := range decoded.Artifacts {
+		if p, ok := pins[art.Name]; ok {
+			fmt.Printf("pin %s %s [artifact]\n", art.Name, p.Version)
 		}
 	}
 
@@ -717,7 +756,12 @@ func userStatusTo(w io.Writer, home string) error {
 			}
 			sort.Strings(names)
 			for _, name := range names {
-				fmt.Fprintf(w, "pin %s %s\n", name, meta.Packages[name].Version)
+				pin := meta.Packages[name]
+				badge := ""
+				if pin.Repo != "" {
+					badge = " [" + pin.Repo + "]"
+				}
+				fmt.Fprintf(w, "pin %s %s%s\n", name, pin.Version, badge)
 			}
 		}
 		rels, err := genHomeRels(genDir)

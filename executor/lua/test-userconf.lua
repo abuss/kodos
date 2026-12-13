@@ -237,5 +237,25 @@ assert(out_ex:find('"name": "git"', 1, true), "system seed lost")
 assert(out_ex:find('"path": ".gitconfig"', 1, true), "example user files not merged")
 assert(out_ex:find('"name": "localrepo"', 1, true), "example user repo not merged")
 
+-- #105: artifacts section reaches the profile JSON, ~/ absolutized
+out = run("{}", [[{ artifacts = {
+  { name = "mytool", src = "~/build/mytool", sha256 = string.rep("ab", 32) },
+  { name = "corp", src = "https://ci.example.com/agent", sha256 = string.rep("cd", 32),
+    version = "1.4.2" },
+} }]])
+assert(out:find('"artifacts"', 1, true), "artifacts section not emitted")
+assert(out:find('"name": "mytool"', 1, true), "artifact entry missing from JSON")
+assert(not out:find('"src": "~/', 1, true), "artifact ~/ src not absolutized")
+assert(out:find('"src": "https://ci.example.com/agent"', 1, true), "URL src not passed through")
+assert(out:find('"version": "1.4.2"', 1, true), "declared version not emitted")
+
+must_fail("{}", [[{ artifacts = { { name = "a", src = "./rel/path", sha256 = string.rep("ab", 32) } } }]],
+    "SCHEMA ERROR: $.artifacts[1].src: must be an https:// URL, an absolute path, or ~/... (got ./rel/path)")
+must_fail("{}", [[{ artifacts = { { name = "a", src = "/x/a" } } }]],
+    "SCHEMA ERROR: $.artifacts[1].sha256: missing required field")
+must_fail("{}", [[{ packages = { { repo = "base", name = "mytool" } },
+  artifacts = { { name = "mytool", src = "/x/mytool", sha256 = string.rep("ab", 32) } } }]],
+    "SCHEMA ERROR: $.artifacts[1].name: artifact 'mytool' collides with a package name (both would be pins in one map)")
+
 os.execute("rm -rf " .. dir)
 print("PASS: userconf merge, schema, and errors")

@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -2332,5 +2334,171 @@ func TestRunUserSettingsFile(t *testing.T) {
 		}); err == nil {
 			t.Errorf("path %q must be rejected", bad)
 		}
+	}
+}
+
+// #105: user-profile artifacts pin into the farm like any package.
+func TestUserApplyArtifactFarmLink(t *testing.T) {
+	apkTools, err := filepath.Abs(filepath.Join("..", "vm", "apk-tools-static"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(apkTools); err != nil {
+		t.Skipf("offline apk tool unavailable: %v", err)
+	}
+	t.Setenv("KODOS_APK", apkTools)
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", "")
+
+	stage := t.TempDir()
+	apks := []string{writeApkFixture(t, stage, "dummy", "1.0-r0", "usr/bin/dummy-hello")}
+	runApkIndex(t, apkTools, filepath.Join(stage, "APKINDEX.tar.gz"), apks)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/main/") {
+			http.ServeFile(w, r, filepath.Join(stage, filepath.Base(r.URL.Path)))
+			return
+		}
+		http.Error(w, "not found", http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	// artifact source: a real binary file the profile vouches for
+	srcDir := t.TempDir()
+	toolBytes := []byte("#!/bin/sh\necho mytool\n")
+	sum := sha256.Sum256(toolBytes)
+	sha := hex.EncodeToString(sum[:])
+	toolSrc := filepath.Join(srcDir, "mytool")
+	if err := os.WriteFile(toolSrc, toolBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	sysCfg := filepath.Join(t.TempDir(), "config.lua")
+	login := os.Getenv("USER")
+	if login == "" {
+		login = filepath.Base(home)
+	}
+	sysLua := fmt.Sprintf(`return { repos = { base = { type = "apk", mirror = %q, branches = { "main" } } }, system = { host_name = "test", locale = { default = "en_US.UTF-8" } }, boot = { bootloader = { type = "grub", efi = true, timeout = 10 } }, storage = { devices = { unused = { device = "/dev/null", type = "gpt", partitions = { { name = "u", size = "1G", type = "8300", filesystem = "ext4" } } } } }, generations = { storage = "store", root = "/kod" }, packages = {}, users = { %s = { name = %q, group = "users" } } }`, srv.URL+"/v3.24", login, login)
+	if err := os.WriteFile(sysCfg, []byte(sysLua), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := userSystemConfigPath
+	userSystemConfigPath = sysCfg
+	t.Cleanup(func() { userSystemConfigPath = old })
+
+	userPath := filepath.Join(t.TempDir(), "config.lua")
+	userLua := fmt.Sprintf(`return {
+  packages = { { repo = "base", name = "dummy" } },
+  artifacts = { { name = "mytool", src = %q, sha256 = %q } },
+}`, toolSrc, sha)
+	if err := os.WriteFile(userPath, []byte(userLua), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := runUserApplyProc(t, "-config", userPath)
+	if err != nil {
+		t.Fatalf("user apply failed: %v\noutput:\n%s", err, out)
+	}
+	ver := "sha-" + sha[:12]
+	if !strings.Contains(out, "pin mytool "+ver+" [artifact]") {
+		t.Errorf("badged artifact pin line missing:\n%s", out)
+	}
+
+	userStore := filepath.Join(home, ".cache", "kodos", "store")
+	storeFile := filepath.Join(userStore, "mytool", ver, "usr", "bin", "mytool")
+	b, err := os.ReadFile(storeFile)
+	if err != nil || string(b) != string(toolBytes) {
+		t.Fatalf("artifact not staged in user store: %v", err)
+	}
+
+	genDir := filepath.Join(home, ".kodos", "generation", "0")
+	stampRaw, err := os.ReadFile(filepath.Join(genDir, "generation.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stamp metadata
+	if err := json.Unmarshal(stampRaw, &stamp); err != nil {
+		t.Fatal(err)
+	}
+	pin, ok := stamp.Packages["mytool"]
+	if !ok || pin.Repo != "artifact" || pin.Checksum != sha || pin.Version != ver {
+		t.Errorf("stamp artifact pin = %+v (ok=%v)", pin, ok)
+	}
+
+	// farm: ~/.local/usr/bin/mytool resolves and is a hardlink into the store
+	farm := filepath.Join(home, ".local", "usr", "bin", "mytool")
+	if b, err := os.ReadFile(farm); err != nil || string(b) != string(toolBytes) {
+		t.Errorf("farm artifact missing: %v", err)
+	}
+	fi, err := os.Stat(farm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm()&0o111 == 0 {
+		t.Errorf("farm artifact not executable: %v", fi.Mode())
+	}
+	si, err := os.Stat(storeFile)
+	if err == nil && !os.SameFile(fi, si) {
+		t.Error("farm artifact is not a hardlink into the user store entry")
+	}
+}
+
+// artifact name colliding with a profile package name is refused before any fetch
+func TestUserApplyArtifactCollision(t *testing.T) {
+	apkTools, err := filepath.Abs(filepath.Join("..", "vm", "apk-tools-static"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(apkTools); err != nil {
+		t.Skipf("offline apk tool unavailable: %v", err)
+	}
+	t.Setenv("KODOS_APK", apkTools)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", "")
+
+	stage := t.TempDir()
+	apks := []string{writeApkFixture(t, stage, "dummy", "1.0-r0", "usr/bin/dummy-hello")}
+	runApkIndex(t, apkTools, filepath.Join(stage, "APKINDEX.tar.gz"), apks)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/main/") {
+			http.ServeFile(w, r, filepath.Join(stage, filepath.Base(r.URL.Path)))
+			return
+		}
+		http.Error(w, "not found", http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	sysCfg := filepath.Join(t.TempDir(), "config.lua")
+	login := os.Getenv("USER")
+	if login == "" {
+		login = filepath.Base(home)
+	}
+	sysLua := fmt.Sprintf(`return { repos = { base = { type = "apk", mirror = %q, branches = { "main" } } }, system = { host_name = "test", locale = { default = "en_US.UTF-8" } }, boot = { bootloader = { type = "grub", efi = true, timeout = 10 } }, storage = { devices = { unused = { device = "/dev/null", type = "gpt", partitions = { { name = "u", size = "1G", type = "8300", filesystem = "ext4" } } } } }, generations = { storage = "store", root = "/kod" }, packages = {}, users = { %s = { name = %q, group = "users" } } }`, srv.URL+"/v3.24", login, login)
+	if err := os.WriteFile(sysCfg, []byte(sysLua), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := userSystemConfigPath
+	userSystemConfigPath = sysCfg
+	t.Cleanup(func() { userSystemConfigPath = old })
+
+	userPath := filepath.Join(t.TempDir(), "config.lua")
+	userLua := fmt.Sprintf(`return {
+  packages = { { repo = "base", name = "dummy" } },
+  artifacts = { { name = "dummy", src = "/nonexistent/dummy", sha256 = %q } },
+}`, strings.Repeat("ab", 32))
+	if err := os.WriteFile(userPath, []byte(userLua), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runUserApplyProc(t, "-config", userPath)
+	if err == nil {
+		t.Fatalf("colliding artifact must abort apply, got:\n%s", out)
+	}
+	if !strings.Contains(err.Error(), "collides with a package name") {
+		t.Errorf("collision error not surfaced in apply error: %v", err)
+	}
+	if strings.Contains(out, "fetch 1/1") {
+		t.Errorf("apply fetched despite collision:\n%s", out)
 	}
 }

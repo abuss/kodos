@@ -138,7 +138,7 @@ end
 local errs = {}
 for k in pairs(user) do
     if k ~= "packages" and k ~= "files" and k ~= "repos" and k ~= "config"
-        and k ~= "fetch" then
+        and k ~= "fetch" and k ~= "artifacts" then
         errs[#errs + 1] = "$." .. k .. ": unknown key (typo?)"
     end
 end
@@ -147,6 +147,7 @@ if next(merged.files) ~= nil then validation.files = merged.files end
 if next(merged.repos) ~= nil then validation.repos = merged.repos end
 if next(merged.config) ~= nil then validation.config = merged.config end
 if next(merged.fetch) ~= nil then validation.fetch = merged.fetch end
+if user.artifacts ~= nil then validation.artifacts = user.artifacts end
 for _, e in ipairs(validate.validateUser(validation)) do errs[#errs + 1] = e end
 if #errs > 0 then
     for _, e in ipairs(errs) do io.stderr:write("SCHEMA ERROR: " .. e .. "\n") end
@@ -210,6 +211,21 @@ if not ok_settings then
     os.exit(1)
 end
 
+-- #105: artifacts are their own lock (sha mandatory). ~/ is absolutized
+-- here so the Go side never guesses a base directory; validation already
+-- restricted src to https:// | / | ~/.
+local arts = nil
+if user.artifacts and #user.artifacts > 0 then
+    local home_env = os.getenv("HOME") or ""
+    arts = {}
+    for i, a in ipairs(user.artifacts) do
+        local b = { name = a.name, src = a.src, sha256 = a.sha256 }
+        if a.version then b.version = a.version end
+        if b.src:sub(1, 2) == "~/" then b.src = home_env .. b.src:sub(2) end
+        arts[i] = b
+    end
+end
+
 print(json.encode({
     packages = merged.packages or {},
     -- empty Lua tables encode as [] not {}: the Go decoder wants a map,
@@ -218,4 +234,5 @@ print(json.encode({
     fetch = next(merged.fetch) ~= nil and merged.fetch or nil,
     repos = repos,
     settings = #acts_or_err > 0 and acts_or_err or nil,
+    artifacts = arts,
 }))
