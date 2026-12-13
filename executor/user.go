@@ -562,7 +562,7 @@ func userApply(args []string) error {
 		}
 		artSeen[art.Name] = true
 		ver := artifactVersion(art.Version, art.Sha256)
-		if err := fetchArtifact(userStore, art.Name, ver, art.Src, art.Sha256); err != nil {
+		if _, err := fetchArtifact(userStore, art.Name, ver, art.Src, art.Sha256, ""); err != nil {
 			return err
 		}
 		pins[art.Name] = pkgPin{Version: ver, Checksum: art.Sha256, Repo: "artifact"}

@@ -5,12 +5,14 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // #105: artifact staging — the config's sha256 IS the contract.
@@ -40,7 +42,7 @@ func TestFetchArtifactLocal(t *testing.T) {
 	}
 	store := filepath.Join(root, "store")
 	ver := artifactVersion("", sha)
-	if err := fetchArtifact(store, "mytool", ver, src, sha); err != nil {
+	if _, err := fetchArtifact(store, "mytool", ver, src, sha, ""); err != nil {
 		t.Fatal(err)
 	}
 	got := filepath.Join(store, "mytool", ver, "usr", "bin", "mytool")
@@ -70,7 +72,7 @@ func TestFetchArtifactShaMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := filepath.Join(root, "store")
-	err := fetchArtifact(store, "mytool", "v1", src, strings.Repeat("0", 64))
+	_, err := fetchArtifact(store, "mytool", "v1", src, strings.Repeat("0", 64), "")
 	if err == nil {
 		t.Fatal("sha mismatch must be an error")
 	}
@@ -91,7 +93,7 @@ func TestFetchArtifactURL(t *testing.T) {
 	sum := sha256.Sum256(payload)
 	store := filepath.Join(t.TempDir(), "store")
 	ver := artifactVersion("", hex.EncodeToString(sum[:]))
-	if err := fetchArtifact(store, "tool", ver, srv.URL, hex.EncodeToString(sum[:])); err != nil {
+	if _, err := fetchArtifact(store, "tool", ver, srv.URL, hex.EncodeToString(sum[:]), ""); err != nil {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(filepath.Join(store, "tool", ver, "usr", "bin", "tool"))
@@ -117,14 +119,14 @@ func TestFetchArtifactSkipExisting(t *testing.T) {
 	}
 	store := filepath.Join(root, "store")
 	ver := artifactVersion("", sha)
-	if err := fetchArtifact(store, "mytool", ver, src, sha); err != nil {
+	if _, err := fetchArtifact(store, "mytool", ver, src, sha, ""); err != nil {
 		t.Fatal(err)
 	}
 	// source mutates underneath; the store hit must NOT refetch:
 	if err := os.WriteFile(src, []byte("v2-different"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := fetchArtifact(store, "mytool", ver, src, sha); err != nil {
+	if _, err := fetchArtifact(store, "mytool", ver, src, sha, ""); err != nil {
 		t.Fatalf("store hit must be a no-op, got %v", err)
 	}
 	b, err := os.ReadFile(filepath.Join(store, "mytool", ver, "usr", "bin", "mytool"))
@@ -319,5 +321,207 @@ func TestExtractTarGZSizeGuard(t *testing.T) {
 	f.Close()
 	if err := extractTarGZ(f.Name(), filepath.Join(dir, "out"), "boom", ""); err == nil {
 		t.Fatal("oversized claimed entry must be refused")
+	}
+}
+
+// ---- #104 Task 3: fetchArtifact archive branch, stageArtifact, latest tag ----
+
+func shaOfFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func TestFetchArtifactTarGZ(t *testing.T) {
+	dir := t.TempDir()
+	archive := makeTarGZ(t, dir, map[string]string{"tool": "inner-bytes", "LICENSE": "lic"})
+	sha := shaOfFile(t, archive) // the pin covers the ARCHIVE bytes
+	store := filepath.Join(dir, "store")
+	ver := artifactVersion("", sha)
+	if _, err := fetchArtifact(store, "tool", ver, archive, sha, ""); err != nil {
+		t.Fatal(err)
+	}
+	final := filepath.Join(store, "tool", ver, "usr", "bin", "tool")
+	b, err := os.ReadFile(final)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != "inner-bytes" {
+		t.Errorf("stored %q, want inner-bytes", b)
+	}
+	if st, _ := os.Stat(final); st.Mode().Perm() != 0o755 {
+		t.Errorf("mode %v, want 0755", st.Mode().Perm())
+	}
+	// no archive/tmp leftovers inside the store entry
+	filepath.Walk(filepath.Join(store, "tool", ver), func(p string, fi os.FileInfo, err error) error {
+		if !fi.IsDir() && filepath.Base(p) != "tool" {
+			t.Errorf("leftover in store entry: %s", p)
+		}
+		return nil
+	})
+}
+
+func TestFetchArtifactTarGZTampered(t *testing.T) {
+	dir := t.TempDir()
+	archive := makeTarGZ(t, dir, map[string]string{"tool": "tool-bytes"})
+	store := filepath.Join(dir, "store")
+	_, err := fetchArtifact(store, "tool", "v1", archive, strings.Repeat("0", 64), "")
+	if err == nil {
+		t.Fatal("mismatched archive sha must be a hard error")
+	}
+	if !strings.Contains(err.Error(), "tool") || !strings.Contains(err.Error(), archive) {
+		t.Errorf("error must name name+src, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(store, "tool")); !os.IsNotExist(err) {
+		t.Errorf("failed fetch must leave no store entry at all")
+	}
+}
+
+func TestFetchArtifactTarGZEntryPath(t *testing.T) {
+	dir := t.TempDir()
+	archive := makeTarGZ(t, dir, map[string]string{"tool": "wrong-root", "sub/tool": "nested"})
+	sha := shaOfFile(t, archive)
+	store := filepath.Join(dir, "store")
+	ver := artifactVersion("", sha)
+	if _, err := fetchArtifact(store, "tool", ver, archive, sha, "sub/tool"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(store, "tool", ver, "usr", "bin", "tool"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != "nested" {
+		t.Errorf("entryPath selection stored %q, want nested", b)
+	}
+}
+
+func TestFetchLatestTag(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/o/r/releases/latest" {
+			http.Error(w, "unexpected path "+r.URL.Path, 404)
+			return
+		}
+		w.Write([]byte(`{"tag_name":"v9.9.9"}`))
+	}))
+	defer srv.Close()
+	tag, err := fetchLatestTag(httpsClient(5*time.Second), srv.URL, "o", "r")
+	if err != nil || tag != "v9.9.9" {
+		t.Fatalf("got %q, %v", tag, err)
+	}
+}
+
+// releaseSrv serves one tar.gz under the download path plus a latest API stub.
+func releaseSrv(t *testing.T, archiveBytes []byte) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/o/r/releases/download/v1.2.3/tool_linux.tar.gz", "/o/r/releases/download/v9.9.9/tool_linux.tar.gz":
+			w.Write(archiveBytes)
+		case "/repos/o/r/releases/latest":
+			w.Write([]byte(`{"tag_name":"v9.9.9"}`))
+		default:
+			http.Error(w, "unexpected path "+r.URL.Path, 404)
+		}
+	}))
+}
+
+func TestStageArtifactPinned(t *testing.T) {
+	dir := t.TempDir()
+	archive := makeTarGZ(t, dir, map[string]string{"tool": "tool-bytes"})
+	archiveBytes, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := releaseSrv(t, archiveBytes)
+	defer srv.Close()
+	t.Setenv("KODOS_GITHUB_BASE", srv.URL)
+	t.Setenv("KODOS_GITHUB_API", srv.URL)
+	store := filepath.Join(dir, "store")
+	pin, err := stageArtifact(store, artifactSpec{Name: "tool", Sha256: shaOfFile(t, archive),
+		Release: &artifactRelease{Owner: "o", Repo: "r", Tag: "v1.2.3", Asset: "tool_linux.tar.gz"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pin.Version != "v1.2.3" || pin.Checksum != shaOfFile(t, archive) || pin.Repo != "github" {
+		t.Errorf("pin = %+v", pin)
+	}
+	b, err := os.ReadFile(filepath.Join(store, "tool", "v1.2.3", "usr", "bin", "tool"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != "tool-bytes" {
+		t.Errorf("stored %q", b)
+	}
+}
+
+func TestStageArtifactOptInLatest(t *testing.T) {
+	dir := t.TempDir()
+	archive := makeTarGZ(t, dir, map[string]string{"tool": "tool-bytes"})
+	archiveBytes, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := releaseSrv(t, archiveBytes)
+	defer srv.Close()
+	t.Setenv("KODOS_GITHUB_BASE", srv.URL)
+	t.Setenv("KODOS_GITHUB_API", srv.URL)
+	store := filepath.Join(dir, "store")
+
+	oldOut := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	pin, err := stageArtifact(store, artifactSpec{Name: "tool",
+		Release: &artifactRelease{Owner: "o", Repo: "r", Asset: "tool_linux.tar.gz"}})
+	w.Close()
+	os.Stdout = oldOut
+	out, _ := io.ReadAll(r)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pin.Version != "v9.9.9" || pin.Checksum != shaOfFile(t, archive) || pin.Repo != "github" {
+		t.Errorf("pin = %+v", pin)
+	}
+	if !strings.Contains(string(out), "UNPINNED") {
+		t.Errorf("opt-in latest must print an UNPINNED warning, got %q", out)
+	}
+}
+
+func TestInstallArtifactsReleaseStanza(t *testing.T) {
+	e, _ := filesExec(t, "arch")
+	dir := t.TempDir()
+	archive := makeTarGZ(t, dir, map[string]string{"tool": "tool-bytes"})
+	archiveBytes, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := releaseSrv(t, archiveBytes)
+	defer srv.Close()
+	t.Setenv("KODOS_GITHUB_BASE", srv.URL)
+	t.Setenv("KODOS_GITHUB_API", srv.URL)
+	e.resolved = map[string]string{"glibc": "2.40"}
+	act := map[string]any{"artifacts": []any{
+		map[string]any{"name": "tool", "sha256": shaOfFile(t, archive), "release": map[string]any{
+			"owner": "o", "repo": "r", "tag": "v1.2.3", "asset": "tool_linux.tar.gz"}},
+	}}
+	if err := e.installArtifacts(act); err != nil {
+		t.Fatal(err)
+	}
+	pin, ok := e.meta.Packages["tool"]
+	if !ok {
+		t.Fatal("tool not pinned")
+	}
+	if pin.Repo != "github" || pin.Version != "v1.2.3" {
+		t.Errorf("pin = %+v, want github/v1.2.3", pin)
+	}
+	if e.resolved["tool"] != "v1.2.3" {
+		t.Errorf("resolved: %v", e.resolved)
 	}
 }
