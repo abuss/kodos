@@ -1569,7 +1569,7 @@ func (e *executor) configureService(act map[string]any) error {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
-	var b strings.Builder
+	var set []etcSetting
 	for _, k := range keys {
 		var v string
 		switch x := settings[k].(type) {
@@ -1582,9 +1582,47 @@ func (e *executor) configureService(act map[string]any) error {
 		default:
 			return fmt.Errorf("configure_service %s: unsupported setting value for %q", field(act, "name"), k)
 		}
-		fmt.Fprintf(&b, "%s %s\n", settingsKey(k), v)
+		set = append(set, etcSetting{Key: settingsKey(k), Line: fmt.Sprintf("%s %s", settingsKey(k), v)})
+	}
+	// #100: merge onto the owning package's pristine etc file from the store
+	// when one exists, so baseline lines the settings map does not name
+	// (openssh's Subsystem sftp) survive. No baseline -> byte-identical
+	// whole-file render as before.
+	if base := e.etcBaseline(file, strList(act, "packages")); base != "" {
+		return e.writeFileTo(file, mergeEtcFile(base, set), 0o644)
+	}
+	var b strings.Builder
+	for _, s := range set {
+		b.WriteString(s.Line)
+		b.WriteString("\n")
 	}
 	return e.writeFileTo(file, b.String(), 0o644)
+}
+
+// etcBaseline: the pristine etc copy of settings_file from the store entry
+// of one of the service's own packages (sorted names, first hit). Any miss
+// — non-/etc file, unpinned package, store entry lacking the file — means
+// no baseline; it never errors (#100 spec: never fail an apply here).
+func (e *executor) etcBaseline(file string, names []string) string {
+	if !strings.HasPrefix(file, "/etc/") {
+		return ""
+	}
+	rel := strings.TrimPrefix(file, "/etc/")
+	sorted := append([]string(nil), names...)
+	slices.Sort(sorted)
+	for _, name := range sorted {
+		ver := e.resolved[name]
+		if ver == "" {
+			ver = e.meta.Packages[name].Version
+		}
+		if ver == "" {
+			continue
+		}
+		if b, err := os.ReadFile(filepath.Join(e.s.store(), name, ver, "etc", rel)); err == nil {
+			return string(b)
+		}
+	}
+	return ""
 }
 
 // ---- post-activation ops (run inside the chroot) ----

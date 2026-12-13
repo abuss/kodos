@@ -408,7 +408,8 @@ if kern.arguments then act("set_kernel_arguments", { arguments = kern.arguments 
 for _, s in ipairs(plan) do
     if s.settings then
         act("configure_service", { name = s.name, settings = s.settings,
-                                   settings_file = s.settings_file })
+                                   settings_file = s.settings_file,
+                                   packages = s.packages })
     end
 end
 
