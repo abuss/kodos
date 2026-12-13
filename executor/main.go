@@ -481,6 +481,8 @@ func (e *executor) run(act map[string]any) error {
 		return e.installFlatpak(act)
 	case "install_aur_packages":
 		return e.installAurPackages(act)
+	case "install_artifacts":
+		return e.installArtifacts(act)
 	default:
 		return fmt.Errorf("unknown op %q", op)
 	}

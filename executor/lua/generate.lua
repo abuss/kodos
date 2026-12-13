@@ -359,6 +359,22 @@ if #aur_pkgs > 0 then
     })
 end
 
+-- #105: user-vouched sha256-pinned binaries. The stanza IS the lock; the
+-- executor verifies the sha itself. ~/ is absolutized here so the executor
+-- never has to guess a base directory (validation already restricted src to
+-- https:// | / | ~/).
+if conf.artifacts and #conf.artifacts > 0 then
+    local home = os.getenv("HOME") or ""
+    local arts = {}
+    for i, a in ipairs(conf.artifacts) do
+        local b = { name = a.name, src = a.src, sha256 = a.sha256 }
+        if a.version then b.version = a.version end
+        if b.src:sub(1, 2) == "~/" then b.src = home .. b.src:sub(2) end
+        arts[i] = b
+    end
+    act("install_artifacts", { artifacts = arts })
+end
+
 -- ====== flatpak validation (emission happens after activate+create_user;
 -- app ids are Flathub-native: no backend mapping involved) ======
 local fp = resolve.flatpak_plan(conf)

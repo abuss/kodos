@@ -100,3 +100,40 @@ func fetchArtifact(storeDir, name, version, src, sha256hex string) error {
 	}
 	return nil
 }
+
+// installArtifacts is the system-stream handler for install_artifacts (rank
+// 8, beside install_aur_packages). Like pinAur it stamps BOTH meta.Packages
+// and the live resolved closure — createGeneration's set comes from
+// resolved, so this is what makes artifact bytes generation content.
+// Unlike pinAur's silent guard, a name collision with a real pin is a hard
+// error: last-write-wins would drop one of the two pins.
+func (e *executor) installArtifacts(act map[string]any) error {
+	list, _ := act["artifacts"].([]any)
+	for _, item := range list {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, src, sha := field(m, "name"), field(m, "src"), field(m, "sha256")
+		if name == "" || src == "" || sha == "" {
+			return fmt.Errorf("install_artifacts: name/src/sha256 required, got %q %q %q", name, src, sha)
+		}
+		if pin, pinned := e.meta.Packages[name]; pinned && pin.Repo != "artifact" {
+			return fmt.Errorf("install_artifacts: %s is already pinned from repo %q version %s: "+
+				"the artifact stanza collides (rename one)", name, pin.Repo, pin.Version)
+		}
+		ver := artifactVersion(field(m, "version"), sha)
+		if err := fetchArtifact(e.s.store(), name, ver, src, sha); err != nil {
+			return err
+		}
+		if e.meta.Packages == nil {
+			e.meta.Packages = map[string]pkgPin{}
+		}
+		e.meta.Packages[name] = pkgPin{Version: ver, Checksum: sha, Repo: "artifact"}
+		if e.resolved != nil {
+			e.resolved[name] = ver
+		}
+		fmt.Printf("artifact %s %s (user-vouched, sha256-pinned)\n", name, ver)
+	}
+	return nil
+}
