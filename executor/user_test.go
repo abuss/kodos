@@ -2502,3 +2502,145 @@ func TestUserApplyArtifactCollision(t *testing.T) {
 		t.Errorf("apply fetched despite collision:\n%s", out)
 	}
 }
+
+// #104 e2e harness: the #105 farm setup (dummy apk mirror + offline apk tools),
+// with an extra handler for release asset paths. Returns HOME and output.
+func userApplyArtifactHarness(t *testing.T, extra func(w http.ResponseWriter, r *http.Request) bool) (home, srvURL string) {
+	t.Helper()
+	apkTools, err := filepath.Abs(filepath.Join("..", "vm", "apk-tools-static"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(apkTools); err != nil {
+		t.Skipf("offline apk tool unavailable: %v", err)
+	}
+	t.Setenv("KODOS_APK", apkTools)
+
+	home = t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", "")
+
+	stage := t.TempDir()
+	apks := []string{writeApkFixture(t, stage, "dummy", "1.0-r0", "usr/bin/dummy-hello")}
+	runApkIndex(t, apkTools, filepath.Join(stage, "APKINDEX.tar.gz"), apks)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/main/") {
+			http.ServeFile(w, r, filepath.Join(stage, filepath.Base(r.URL.Path)))
+			return
+		}
+		if extra != nil && extra(w, r) {
+			return
+		}
+		http.Error(w, "not found", http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	sysCfg := filepath.Join(t.TempDir(), "config.lua")
+	login := os.Getenv("USER")
+	if login == "" {
+		login = filepath.Base(home)
+	}
+	sysLua := fmt.Sprintf(`return { repos = { base = { type = "apk", mirror = %q, branches = { "main" } } }, system = { host_name = "test", locale = { default = "en_US.UTF-8" } }, boot = { bootloader = { type = "grub", efi = true, timeout = 10 } }, storage = { devices = { unused = { device = "/dev/null", type = "gpt", partitions = { { name = "u", size = "1G", type = "8300", filesystem = "ext4" } } } } }, generations = { storage = "store", root = "/kod" }, packages = {}, users = { %s = { name = %q, group = "users" } } }`, srv.URL+"/v3.24", login, login)
+	if err := os.WriteFile(sysCfg, []byte(sysLua), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := userSystemConfigPath
+	userSystemConfigPath = sysCfg
+	t.Cleanup(func() { userSystemConfigPath = old })
+	return home, srv.URL
+}
+
+// #104: a local .tar.gz artifact src extracts into the farm.
+func TestUserApplyArtifactTarGZ(t *testing.T) {
+	home, _ := userApplyArtifactHarness(t, nil)
+
+	archive := makeTarGZ(t, t.TempDir(), map[string]string{"mytool": "#!/bin/sh\necho mytool\n"})
+	archiveBytes, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(archiveBytes)
+	sha := hex.EncodeToString(sum[:])
+
+	userPath := filepath.Join(t.TempDir(), "config.lua")
+	userLua := fmt.Sprintf(`return { packages = { { repo = "base", name = "dummy" } }, artifacts = { { name = "mytool", src = %q, sha256 = %q } } }`, archive, sha)
+	if err := os.WriteFile(userPath, []byte(userLua), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := runUserApplyProc(t, "-config", userPath)
+	if err != nil {
+		t.Fatalf("user apply failed: %v\noutput:\n%s", err, out)
+	}
+	ver := "sha-" + sha[:12]
+	if !strings.Contains(out, "pin mytool "+ver+" [artifact]") {
+		t.Errorf("badged artifact pin line missing:\n%s", out)
+	}
+	storeFile := filepath.Join(home, ".cache", "kodos", "store", "mytool", ver, "usr", "bin", "mytool")
+	b, err := os.ReadFile(storeFile)
+	if err != nil || string(b) != "#!/bin/sh\necho mytool\n" {
+		t.Fatalf("store entry wrong: %v", err)
+	}
+	farm := filepath.Join(home, ".local", "usr", "bin", "mytool")
+	if b, err := os.ReadFile(farm); err != nil || string(b) != "#!/bin/sh\necho mytool\n" {
+		t.Errorf("farm artifact wrong: %v", err)
+	}
+	fi, err := os.Stat(farm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if si, err := os.Stat(storeFile); err == nil && !os.SameFile(fi, si) {
+		t.Error("farm artifact is not a hardlink into the user store entry")
+	}
+}
+
+// #104: a release stanza fetches through the seams and pins badged [github].
+func TestUserApplyArtifactRelease(t *testing.T) {
+	archive := makeTarGZ(t, t.TempDir(), map[string]string{"mytool": "#!/bin/sh\necho mytool\n"})
+	archiveBytes, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(archiveBytes)
+	sha := hex.EncodeToString(sum[:])
+
+	home, srvURL := userApplyArtifactHarness(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/o/r/releases/download/v1.2.3/mytool_linux.tar.gz" {
+			w.Write(archiveBytes)
+			return true
+		}
+		return false
+	})
+	t.Setenv("KODOS_GITHUB_BASE", srvURL)
+	t.Setenv("KODOS_GITHUB_API", srvURL)
+
+	userPath := filepath.Join(t.TempDir(), "config.lua")
+	userLua := fmt.Sprintf(`return { packages = { { repo = "base", name = "dummy" } }, artifacts = { { name = "mytool", sha256 = %q, release = { owner = "o", repo = "r", tag = "v1.2.3", asset = "mytool_linux.tar.gz" } } } }`, sha)
+	if err := os.WriteFile(userPath, []byte(userLua), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := runUserApplyProc(t, "-config", userPath)
+	if err != nil {
+		t.Fatalf("user apply failed: %v\noutput:\n%s", err, out)
+	}
+	if !strings.Contains(out, "pin mytool v1.2.3 [github]") {
+		t.Errorf("badged github pin line missing:\n%s", out)
+	}
+	farm := filepath.Join(home, ".local", "usr", "bin", "mytool")
+	if b, err := os.ReadFile(farm); err != nil || string(b) != "#!/bin/sh\necho mytool\n" {
+		t.Errorf("farm artifact wrong: %v", err)
+	}
+	stampRaw, err := os.ReadFile(filepath.Join(home, ".kodos", "generation", "0", "generation.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stamp metadata
+	if err := json.Unmarshal(stampRaw, &stamp); err != nil {
+		t.Fatal(err)
+	}
+	pin, ok := stamp.Packages["mytool"]
+	if !ok || pin.Repo != "github" || pin.Version != "v1.2.3" || pin.Checksum != sha {
+		t.Errorf("stamp release pin = %+v (ok=%v)", pin, ok)
+	}
+}
