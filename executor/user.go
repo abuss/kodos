@@ -564,6 +564,10 @@ func userApply(args []string) error {
 		if art.Name == "" || (art.Src == "") == (art.Release == nil) {
 			return fmt.Errorf("user artifacts: exactly one of src or release required for %s", art.Name)
 		}
+		if art.Release != nil && ((art.Release.Tag == "") != (art.Sha256 == "") ||
+			art.Release.Owner == "" || art.Release.Repo == "" || art.Release.Asset == "") {
+			return fmt.Errorf("user artifacts: %s: release tag+sha256 must pair (or both be absent) and owner/repo/asset are required", art.Name)
+		}
 		if _, dup := pins[art.Name]; dup || artSeen[art.Name] {
 			return fmt.Errorf("user artifacts: %s collides with an existing package or artifact pin", art.Name)
 		}

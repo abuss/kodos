@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,6 +31,7 @@ func artifactVersion(version, sha256hex string) string {
 // went empty — sibling versions of the same name stay untouched.
 func cleanupArtifact(storeDir, name, entry string) {
 	os.RemoveAll(entry)
+	os.Remove(entry + ".pin-sha")
 	os.Remove(filepath.Join(storeDir, name)) // only succeeds when empty
 }
 
@@ -50,6 +52,12 @@ func fetchArtifact(storeDir, name, version, src, sha256hex, entryPath string) (s
 		return "", nil
 	}
 	final := filepath.Join(entry, "usr", "bin", name)
+	// path is only meaningful for tar.gz sources: pairing it with a raw
+	// src means the author expected extraction — error, never ignore.
+	archive := isTarGZ(src)
+	if entryPath != "" && !archive {
+		return "", fmt.Errorf("artifact %s: path given but %s is not a tar.gz", name, src)
+	}
 
 	var rc io.ReadCloser
 	switch {
@@ -76,7 +84,6 @@ func fetchArtifact(storeDir, name, version, src, sha256hex, entryPath string) (s
 	// sibling tmp and are extracted, so a bad tarball never masquerades
 	// as a stored binary.
 	tmp := filepath.Join(entry, "usr", "bin", "."+name+".tmp")
-	archive := isTarGZ(src)
 	if archive {
 		tmp = filepath.Join(entry, "."+name+".archive.tmp")
 	}
@@ -136,8 +143,8 @@ func fetchArtifact(storeDir, name, version, src, sha256hex, entryPath string) (s
 // fetchLatestTag resolves the newest release tag of owner/repo through the
 // GitHub API (KODOS_GITHUB_API seam, also the GHES knob).
 func fetchLatestTag(client *http.Client, apiBase, owner, repo string) (string, error) {
-	url := fmt.Sprintf("%s/repos/%s/%s/releases/latest", apiBase, owner, repo)
-	resp, err := getRetry(client, url)
+	apiURL := fmt.Sprintf("%s/repos/%s/%s/releases/latest", apiBase, url.PathEscape(owner), url.PathEscape(repo))
+	resp, err := getRetry(client, apiURL)
 	if err != nil {
 		return "", fmt.Errorf("artifact release %s/%s: %w", owner, repo, err)
 	}
@@ -163,32 +170,55 @@ func fetchLatestTag(client *http.Client, apiBase, owner, repo string) (string, e
 func stageArtifact(storeDir string, a artifactSpec) (pkgPin, error) {
 	src, sha, label, repo := a.Src, a.Sha256, a.Version, "artifact"
 	if a.Release != nil {
+		rel := *a.Release // local copy: never mutate the caller's spec
 		repo = "github"
 		base := os.Getenv("KODOS_GITHUB_BASE")
 		if base == "" {
 			base = "https://github.com"
 		}
-		if a.Release.Tag == "" {
+		if rel.Tag == "" {
 			apiBase := os.Getenv("KODOS_GITHUB_API")
 			if apiBase == "" {
 				apiBase = "https://api.github.com"
 			}
-			tag, err := fetchLatestTag(httpsClient(60*time.Second), apiBase, a.Release.Owner, a.Release.Repo)
+			tag, err := fetchLatestTag(httpsClient(60*time.Second), apiBase, rel.Owner, rel.Repo)
 			if err != nil {
 				return pkgPin{}, err
 			}
-			a.Release.Tag = tag
+			rel.Tag = tag
 			fmt.Printf("WARNING: artifact %s @ %s is UNPINNED: no #103 lock roll; delete the store entry to re-fetch\n", a.Name, tag)
 		}
-		src = releaseAssetURL(*a.Release, base)
+		src = releaseAssetURL(rel, base)
 		if label == "" {
-			label = a.Release.Tag
+			label = rel.Tag
 		}
 	}
 	ver := artifactVersion(label, sha)
+	// The archive sha actually verified is recorded beside the store entry:
+	// re-pinning a different sha under the same version key is a hard error,
+	// never old bytes stamped with a fresh pin.
+	entry := filepath.Join(storeDir, a.Name, ver)
+	pinSHA := entry + ".pin-sha"
+	if isRealDir(entry) {
+		if b, err := os.ReadFile(pinSHA); err == nil {
+			stored := strings.TrimSpace(string(b))
+			if sha != "" && !strings.EqualFold(stored, sha) {
+				return pkgPin{}, fmt.Errorf("artifact %s @ %s: config now pins %s but the store holds %s: delete the store entry to re-fetch",
+					a.Name, ver, sha, stored)
+			}
+			if sha == "" {
+				sha = stored // opt-in re-apply: keep the verified checksum honest
+			}
+		}
+	}
 	got, err := fetchArtifact(storeDir, a.Name, ver, src, sha, a.Path)
 	if err != nil {
 		return pkgPin{}, err
+	}
+	if got != "" {
+		if err := os.WriteFile(pinSHA, []byte(got), 0o644); err != nil {
+			return pkgPin{}, fmt.Errorf("artifact %s: record verified sha: %w", a.Name, err)
+		}
 	}
 	if sha == "" {
 		sha = got // opt-in: the fetched bytes' sha becomes the pin
@@ -215,8 +245,8 @@ func artifactSpecFrom(m map[string]any) (artifactSpec, error) {
 		if (a.Release.Tag == "") != (a.Sha256 == "") {
 			return a, fmt.Errorf("install_artifacts: %s: release tag and sha256 must both be present (pinned) or both absent (opt-in latest)", a.Name)
 		}
-		if a.Release.Asset == "" {
-			return a, fmt.Errorf("install_artifacts: %s: release.asset required", a.Name)
+		if a.Release.Asset == "" || a.Release.Owner == "" || a.Release.Repo == "" {
+			return a, fmt.Errorf("install_artifacts: %s: release owner/repo/asset required", a.Name)
 		}
 	case a.Src == "" || a.Sha256 == "":
 		return a, fmt.Errorf("install_artifacts: name/src/sha256 required, got %q %q %q", a.Name, a.Src, a.Sha256)
@@ -281,7 +311,8 @@ type artifactSpec struct {
 
 func releaseAssetURL(r artifactRelease, base string) string {
 	return fmt.Sprintf("%s/%s/%s/releases/download/%s/%s",
-		base, r.Owner, r.Repo, r.Tag, r.Asset)
+		base, url.PathEscape(r.Owner), url.PathEscape(r.Repo),
+		url.PathEscape(r.Tag), url.PathEscape(r.Asset))
 }
 
 // isTarGZ: the extension IS the format (spec: no format field).
@@ -336,18 +367,27 @@ func extractTarGZ(archive, dest, name, entry string) error {
 			return fmt.Errorf("artifact: %s: entry %s claims %d bytes against a %d-byte archive",
 				archive, hdr.Name, hdr.Size, archiveSize)
 		}
-		out, err := os.OpenFile(dest, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+		// Land atomically: an interrupted extraction must never leave a
+		// truncated file that the next apply reads as a store hit.
+		tmpDest := dest + ".extract.tmp"
+		out, err := os.OpenFile(tmpDest, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 		if err != nil {
 			return fmt.Errorf("artifact: %w", err)
 		}
 		if _, err := io.Copy(out, tr); err != nil {
 			out.Close()
+			os.Remove(tmpDest)
 			return fmt.Errorf("artifact: %s: extract %s: %w", archive, hdr.Name, err)
 		}
 		if err := out.Close(); err != nil {
+			os.Remove(tmpDest)
 			return fmt.Errorf("artifact: %w", err)
 		}
-		return os.Chmod(dest, 0o755)
+		if err := os.Chmod(tmpDest, 0o755); err != nil {
+			os.Remove(tmpDest)
+			return fmt.Errorf("artifact: %w", err)
+		}
+		return os.Rename(tmpDest, dest)
 	}
 	return fmt.Errorf("artifact: no executable entry %q in %s (contents: %s; point path = ... at one)",
 		want, archive, strings.Join(names, ", "))

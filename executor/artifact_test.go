@@ -319,8 +319,9 @@ func TestExtractTarGZSizeGuard(t *testing.T) {
 	tw.Close()
 	gw.Close()
 	f.Close()
-	if err := extractTarGZ(f.Name(), filepath.Join(dir, "out"), "boom", ""); err == nil {
-		t.Fatal("oversized claimed entry must be refused")
+	err = extractTarGZ(f.Name(), filepath.Join(dir, "out"), "boom", "")
+	if err == nil || !strings.Contains(err.Error(), "claims") {
+		t.Fatalf("oversized claimed entry must be refused naming the claim, got %v", err)
 	}
 }
 
@@ -523,5 +524,200 @@ func TestInstallArtifactsReleaseStanza(t *testing.T) {
 	}
 	if e.resolved["tool"] != "v1.2.3" {
 		t.Errorf("resolved: %v", e.resolved)
+	}
+}
+
+// ---- #104 review-fix pass ----
+
+// I1: a failure partway through extraction must leave the previous dest
+// bytes intact and no junk next to it: extraction lands atomically.
+func TestExtractTarGZAtomicOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	payload := strings.Repeat("solid-bytes-", 500) // compresses small-ish
+	archive := makeTarGZ(t, dir, map[string]string{"tool": payload})
+	fi, err := os.Stat(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(archive, fi.Size()/2); err != nil { // interrupted-download shape
+		t.Fatal(err)
+	}
+	dest := filepath.Join(dir, "out")
+	if err := os.WriteFile(dest, []byte("previous"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := extractTarGZ(archive, dest, "tool", ""); err == nil {
+		t.Fatal("truncated archive must fail the extraction")
+	}
+	if b, _ := os.ReadFile(dest); string(b) != "previous" {
+		t.Errorf("failed extraction clobbered dest to %q", b)
+	}
+	if left, _ := filepath.Glob(dest + "*"); len(left) != 1 {
+		t.Errorf("failed extraction leftovers: %v", left)
+	}
+}
+
+// I2: re-pinning sha256 under an unchanged version key must be a hard error:
+// the stored bytes are NOT what the new sha vouches for.
+func TestStageArtifactRepinned(t *testing.T) {
+	dir := t.TempDir()
+	archive := makeTarGZ(t, dir, map[string]string{"tool": "tool-bytes"})
+	archiveBytes, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := releaseSrv(t, archiveBytes)
+	defer srv.Close()
+	t.Setenv("KODOS_GITHUB_BASE", srv.URL)
+	t.Setenv("KODOS_GITHUB_API", srv.URL)
+	store := filepath.Join(dir, "store")
+	rel := func(sha string) artifactSpec {
+		return artifactSpec{Name: "tool", Sha256: sha,
+			Release: &artifactRelease{Owner: "o", Repo: "r", Tag: "v1.2.3", Asset: "tool_linux.tar.gz"}}
+	}
+	if _, err := stageArtifact(store, rel(shaOfFile(t, archive))); err != nil {
+		t.Fatal(err)
+	}
+	_, err = stageArtifact(store, rel(strings.Repeat("0", 64)))
+	if err == nil {
+		t.Fatal("re-pinning sha under an unchanged tag must be a hard error")
+	}
+	if !strings.Contains(err.Error(), "delete the store entry") {
+		t.Errorf("error must name the escape hatch, got %v", err)
+	}
+}
+
+// I2 companion: an opt-in store-hit re-apply reads the verified archive sha
+// back, so the pin keeps a truthful Checksum without a lockfile.
+func TestStageArtifactOptInReapplyChecksum(t *testing.T) {
+	dir := t.TempDir()
+	archive := makeTarGZ(t, dir, map[string]string{"tool": "tool-bytes"})
+	archiveBytes, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := releaseSrv(t, archiveBytes)
+	defer srv.Close()
+	t.Setenv("KODOS_GITHUB_BASE", srv.URL)
+	t.Setenv("KODOS_GITHUB_API", srv.URL)
+	store := filepath.Join(dir, "store")
+	spec := artifactSpec{Name: "tool",
+		Release: &artifactRelease{Owner: "o", Repo: "r", Asset: "tool_linux.tar.gz"}}
+	if _, err := stageArtifact(store, spec); err != nil {
+		t.Fatal(err)
+	}
+	pin, err := stageArtifact(store, spec) // store hit
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pin.Checksum != shaOfFile(t, archive) {
+		t.Errorf("re-applied opt-in pin lost its checksum: %+v", pin)
+	}
+}
+
+// I3: path only makes sense on tar.gz sources; with anything else it must
+// error, not be silently ignored.
+func TestFetchArtifactPathNeedsArchive(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "rawbin")
+	if err := os.WriteFile(src, []byte("bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store := filepath.Join(dir, "store")
+	_, err := fetchArtifact(store, "tool", "v1", src, shaOfFile(t, src), "sub/tool")
+	if err == nil || !strings.Contains(err.Error(), "not a tar.gz") {
+		t.Fatalf("path + raw src must error naming the reason, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(store, "tool")); !os.IsNotExist(err) {
+		t.Error("failed fetch left store residue")
+	}
+}
+
+// M3: config strings are escaped into their own URL path segment.
+func TestReleaseAssetURLEscaping(t *testing.T) {
+	r := artifactRelease{Owner: "org name", Repo: "a/b", Tag: "v1.0 beta", Asset: "my tool.tar.gz"}
+	want := "https://github.com/org%20name/a%2Fb/releases/download/v1.0%20beta/my%20tool.tar.gz"
+	if got := releaseAssetURL(r, "https://github.com"); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestArtifactSpecFromGuards(t *testing.T) {
+	for desc, m := range map[string]map[string]any{
+		"both src and release": {"name": "t", "src": "/x", "sha256": strings.Repeat("ab", 32),
+			"release": map[string]any{"owner": "o", "repo": "r", "tag": "v1", "asset": "a.tgz"}},
+		"tag without sha": {"name": "t", "release": map[string]any{"owner": "o", "repo": "r", "tag": "v1", "asset": "a.tgz"}},
+		"sha without tag": {"name": "t", "sha256": strings.Repeat("ab", 32), "release": map[string]any{"owner": "o", "repo": "r", "asset": "a.tgz"}},
+		"empty asset":     {"name": "t", "sha256": strings.Repeat("ab", 32), "release": map[string]any{"owner": "o", "repo": "r", "tag": "v1", "asset": ""}},
+		"empty owner":     {"name": "t", "sha256": strings.Repeat("ab", 32), "release": map[string]any{"owner": "", "repo": "r", "tag": "v1", "asset": "a.tgz"}},
+		"empty repo":      {"name": "t", "sha256": strings.Repeat("ab", 32), "release": map[string]any{"owner": "o", "repo": "", "tag": "v1", "asset": "a.tgz"}},
+		"neither src/rel": {"name": "t", "sha256": strings.Repeat("ab", 32)},
+	} {
+		if _, err := artifactSpecFrom(m); err == nil {
+			t.Errorf("%s: must error", desc)
+		}
+	}
+}
+
+// M5: hostile tarball shapes — a symlink never satisfies the contract, a
+// traversal entry writes nothing outside dest.
+func TestExtractTarGZHostileEntries(t *testing.T) {
+	dir := t.TempDir()
+	f, err := os.Create(filepath.Join(dir, "evil.tar.gz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := gzip.NewWriter(f)
+	tw := tar.NewWriter(gw)
+	if err := tw.WriteHeader(&tar.Header{Name: "tool", Typeflag: tar.TypeSymlink,
+		Linkname: "/etc/shadow", Mode: 0o777}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.WriteHeader(&tar.Header{Name: "../escaped", Typeflag: tar.TypeReg,
+		Mode: 0o644, Size: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte("x\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.WriteHeader(&tar.Header{Name: "tool", Typeflag: tar.TypeReg,
+		Mode: 0o644, Size: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte("solid")); err != nil {
+		t.Fatal(err)
+	}
+	tw.Close()
+	gw.Close()
+	f.Close()
+
+	dest := filepath.Join(dir, "out")
+	if err := extractTarGZ(f.Name(), dest, "tool", ""); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(dest); string(b) != "solid" {
+		t.Errorf("symlink entry must not satisfy the contract: %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "escaped")); !os.IsNotExist(err) {
+		t.Error("traversal entry wrote outside dest")
+	}
+
+	// symlink-only: no regular entry at all — error must list contents
+	f2, err := os.Create(filepath.Join(dir, "evil2.tar.gz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw2 := gzip.NewWriter(f2)
+	tw2 := tar.NewWriter(gw2)
+	if err := tw2.WriteHeader(&tar.Header{Name: "tool", Typeflag: tar.TypeSymlink,
+		Linkname: "/etc/shadow", Mode: 0o777}); err != nil {
+		t.Fatal(err)
+	}
+	tw2.Close()
+	gw2.Close()
+	f2.Close()
+	if err := extractTarGZ(f2.Name(), filepath.Join(dir, "out2"), "tool", ""); err == nil ||
+		!strings.Contains(err.Error(), "contents:") {
+		t.Errorf("symlink-only archive must error with the contents listing, got %v", err)
 	}
 }
