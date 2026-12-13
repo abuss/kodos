@@ -1,6 +1,8 @@
 package main
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
@@ -193,5 +195,129 @@ func TestInstallArtifactsCollision(t *testing.T) {
 	err := e.installArtifacts(act)
 	if err == nil || !strings.Contains(err.Error(), "mytool") {
 		t.Fatalf("collision must be a loud error naming mytool, got %v", err)
+	}
+}
+
+// ---- #104: release URL, format detection, tar.gz extraction, latest parse ----
+
+func TestReleaseAssetURL(t *testing.T) {
+	r := artifactRelease{Owner: "abuss", Repo: "platypus", Tag: "v0.2.1",
+		Asset: "platypus_Linux_x86_64.tar.gz"}
+	want := "https://github.com/abuss/platypus/releases/download/v0.2.1/platypus_Linux_x86_64.tar.gz"
+	if got := releaseAssetURL(r, "https://github.com"); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestIsTarGZ(t *testing.T) {
+	for _, s := range []string{"x.tar.gz", "x.TGZ", "x.tgz"} {
+		if !isTarGZ(s) {
+			t.Errorf("%s must be detected as tar.gz", s)
+		}
+	}
+	for _, s := range []string{"x.txt", "", "x.tar"} {
+		if isTarGZ(s) {
+			t.Errorf("%s must NOT be detected as tar.gz", s)
+		}
+	}
+	if !isTarGZ("https://h/a/b.tar.gz") { // URLs count: goreleaser assets
+		t.Error("tar.gz URL must be detected")
+	}
+}
+
+func TestParseLatestRelease(t *testing.T) {
+	tag, err := parseLatestRelease([]byte(`{"tag_name":"v1.2.3"}`))
+	if err != nil || tag != "v1.2.3" {
+		t.Errorf("got %q, %v", tag, err)
+	}
+	if _, err := parseLatestRelease([]byte(`{}`)); err == nil {
+		t.Error("missing tag_name must error")
+	}
+}
+
+// makeTarGZ writes <dir>/fixture.tar.gz holding entries (name -> content).
+func makeTarGZ(t *testing.T, dir string, entries map[string]string) string {
+	t.Helper()
+	f, err := os.Create(filepath.Join(dir, "fixture.tar.gz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := gzip.NewWriter(f)
+	tw := tar.NewWriter(gw)
+	for name, content := range entries {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644,
+			Size: int64(len(content)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return f.Name()
+}
+
+func TestExtractTarGZ(t *testing.T) {
+	dir := t.TempDir()
+	archive := makeTarGZ(t, dir, map[string]string{
+		"LICENSE":           "license bytes",
+		"tool":              "binary-A",
+		"tool-1.2/bin/tool": "nested-B",
+		"./dotted":          "dotted-C",
+	})
+
+	good := func(entry, name, want string) {
+		dest := filepath.Join(dir, "dest-"+strings.ReplaceAll(entry+name, "/", "_"))
+		if err := extractTarGZ(archive, dest, name, entry); err != nil {
+			t.Fatalf("entry=%q name=%q: %v", entry, name, err)
+		}
+		b, err := os.ReadFile(dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(b) != want {
+			t.Errorf("entry=%q got %q, want %q", entry, b, want)
+		}
+	}
+	good("", "tool", "binary-A")                  // root entry named <name>
+	good("", "dotted", "dotted-C")                // ./ normalization
+	good("tool-1.2/bin/tool", "tool", "nested-B") // path escape
+
+	if err := extractTarGZ(archive, filepath.Join(dir, "nope"), "missing", ""); err == nil {
+		t.Fatal("missing entry must error")
+	} else if !strings.Contains(err.Error(), "contents:") ||
+		!strings.Contains(err.Error(), "path") ||
+		!strings.Contains(err.Error(), "LICENSE") {
+		t.Errorf("error must list contents and name the path escape, got %v", err)
+	}
+}
+
+func TestExtractTarGZSizeGuard(t *testing.T) {
+	dir := t.TempDir()
+	// a ~150-byte archive claiming a 100MB entry: zip-bomb floor must refuse
+	// (100x the archive size is the ceiling; see Ruling in the ledger)
+	f, err := os.Create(filepath.Join(dir, "bomb.tar.gz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := gzip.NewWriter(f)
+	tw := tar.NewWriter(gw)
+	if err := tw.WriteHeader(&tar.Header{Name: "boom", Mode: 0o755,
+		Size: 100 << 20, Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	tw.Close()
+	gw.Close()
+	f.Close()
+	if err := extractTarGZ(f.Name(), filepath.Join(dir, "out"), "boom", ""); err == nil {
+		t.Fatal("oversized claimed entry must be refused")
 	}
 }

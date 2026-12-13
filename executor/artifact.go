@@ -3,8 +3,11 @@
 package main
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -136,4 +139,107 @@ func (e *executor) installArtifacts(act map[string]any) error {
 		fmt.Printf("artifact %s %s (user-vouched, sha256-pinned)\n", name, ver)
 	}
 	return nil
+}
+
+// ---- #104: GitHub release stanzas: URL building, tar.gz staging, latest ----
+
+// artifactRelease names a GitHub release asset instead of a raw src URL.
+type artifactRelease struct {
+	Owner, Repo, Tag, Asset string
+}
+
+// artifactSpec is one artifacts stanza after payload decode: exactly one of
+// Src/Release is set; with Release, Tag+Sha256 pair or both stay absent
+// (opt-in latest, resolved at apply time).
+type artifactSpec struct {
+	Name, Version, Src, Sha256, Path string
+	Release                          *artifactRelease
+}
+
+func releaseAssetURL(r artifactRelease, base string) string {
+	return fmt.Sprintf("%s/%s/%s/releases/download/%s/%s",
+		base, r.Owner, r.Repo, r.Tag, r.Asset)
+}
+
+// isTarGZ: the extension IS the format (spec: no format field).
+func isTarGZ(path string) bool {
+	p := strings.ToLower(path)
+	return strings.HasSuffix(p, ".tar.gz") || strings.HasSuffix(p, ".tgz")
+}
+
+// extractTarGZ extracts one regular-file entry from archive to dest. entry
+// names it exactly; empty entry means the root entry named <name>. Tar names
+// are compared with any leading "./" stripped.
+func extractTarGZ(archive, dest, name, entry string) error {
+	f, err := os.Open(archive)
+	if err != nil {
+		return fmt.Errorf("artifact: %s: %w", archive, err)
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return fmt.Errorf("artifact: %s: gzip: %w", archive, err)
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	want := strings.TrimPrefix(entry, "./")
+	if entry == "" {
+		want = name
+	}
+	archiveSize := int64(0)
+	if fi, err := f.Stat(); err == nil {
+		archiveSize = fi.Size()
+	}
+	var names []string
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("artifact: %s: tar: %w", archive, err)
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		names = append(names, hdr.Name)
+		if strings.TrimPrefix(hdr.Name, "./") != want {
+			continue
+		}
+		// zip-bomb floor (ponytail ratio, not quota machinery): a legitimate
+		// compressed binary stays under ~10x the archive; a claimed 100MB
+		// entry in a 150-byte download does not.
+		if hdr.Size > 100*archiveSize {
+			return fmt.Errorf("artifact: %s: entry %s claims %d bytes against a %d-byte archive",
+				archive, hdr.Name, hdr.Size, archiveSize)
+		}
+		out, err := os.OpenFile(dest, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+		if err != nil {
+			return fmt.Errorf("artifact: %w", err)
+		}
+		if _, err := io.Copy(out, tr); err != nil {
+			out.Close()
+			return fmt.Errorf("artifact: %s: extract %s: %w", archive, hdr.Name, err)
+		}
+		if err := out.Close(); err != nil {
+			return fmt.Errorf("artifact: %w", err)
+		}
+		return os.Chmod(dest, 0o755)
+	}
+	return fmt.Errorf("artifact: no executable entry %q in %s (contents: %s; point path = ... at one)",
+		want, archive, strings.Join(names, ", "))
+}
+
+// parseLatestRelease picks tag_name out of a /releases/latest API body.
+func parseLatestRelease(body []byte) (string, error) {
+	var v struct {
+		TagName string `json:"tag_name"`
+	}
+	if err := json.Unmarshal(body, &v); err != nil {
+		return "", fmt.Errorf("releases/latest: %w", err)
+	}
+	if v.TagName == "" {
+		return "", fmt.Errorf("releases/latest: no tag_name in response")
+	}
+	return v.TagName, nil
 }
