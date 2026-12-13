@@ -70,7 +70,7 @@ the system seed (`users.<you>.environment` in the machine config, e.g.
 
     ~/.config/kodos/config.lua          (default; -config FILE to override)
 
-Only five keys are accepted there — `packages`, `files`, `fetch`, `repos`, `config`:
+Only six keys are accepted there — `packages`, `files`, `fetch`, `repos`, `config`, `artifacts`:
 
     return {
         packages = extend(
