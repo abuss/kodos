@@ -55,3 +55,43 @@ func TestSeedEtcBootstrapKeepsStreamEdits(t *testing.T) {
 		t.Errorf("etc_default = %q, want pristine %q", string(b), pristine)
 	}
 }
+
+// #100: seed-time conf conflicts must use the distro's naming: arch gets
+// <base>.pacnew-N, not the hardcoded .apknew-N.
+func TestSeedEtcArchConflictPacnew(t *testing.T) {
+	root := t.TempDir()
+	pkgEtc := filepath.Join(root, "kod/store/pkg/2-1/etc")
+	if err := os.MkdirAll(pkgEtc, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgEtc, "foo"), []byte("new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prev := filepath.Join(root, "kod/generation/0")
+	for _, d := range []string{"etc_default", "etc_store"} {
+		if err := os.MkdirAll(filepath.Join(prev, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(prev, "etc_default/foo"), []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(prev, "etc_store/foo"), []byte("edited\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	s := &system{chroot: root, Distro: "arch"}
+	gen := filepath.Join(root, "kod/generation/1")
+	if err := s.seedEtc(gen, map[string]string{"pkg": "2-1"}, prev); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(gen, "etc_default/foo.pacnew-1")); err != nil || string(b) != "new\n" {
+		t.Errorf("arch conflict file etc_default/foo.pacnew-1: %v %q", err, b)
+	}
+	if lexists(filepath.Join(gen, "etc_default/foo.apknew-1")) {
+		t.Error("arch must not produce .apknew conflict files")
+	}
+	if b, err := os.ReadFile(filepath.Join(gen, "etc_store/foo")); err != nil || string(b) != "edited\n" {
+		t.Errorf("local edit must survive seeding: %v %q", err, b)
+	}
+}

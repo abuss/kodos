@@ -69,6 +69,17 @@ assert(pos(out, '"quiet"'), "machine layer kernel argument appended")
 assert(pos(out, '"unit": "sshd"') and pos(out, '"runlevel": "boot"'))
 assert(pos(out, '"settings_file": "/etc/ssh/sshd_config"'))
 assert(pos(out, '"permit_root_login": false'))
+do -- #100: configure_service carries the owning package for baseline lookup.
+  -- Keys are sorted (name < packages < settings_file), so packages must sit
+  -- between the LAST "name" before settings_file and settings_file itself —
+  -- a later action's packages must not satisfy the pin.
+  local sfi = assert(out:find('"settings_file": "/etc/ssh/sshd_config"', 1, true))
+  local _, nameEnd = assert(out:sub(1, sfi):find('.*"name": "ssh"'))
+  local p = out:find('"packages":', nameEnd, true)
+  local o = p and out:find('"openssh"', p, true)
+  assert(p and p < sfi and o and o < sfi,
+         "configure_service sshd action carries packages=[openssh]")
+end
 assert(pos(out, '"unit": "tailscale"'), "escape hatch unit = service key")
 assert(not out:find('"unit": "pipewire', 1, true),
        "backend service_name=false means packages only, never enabled")
