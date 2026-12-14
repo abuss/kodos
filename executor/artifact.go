@@ -35,6 +35,25 @@ func cleanupArtifact(storeDir, name, entry string) {
 	os.Remove(filepath.Join(storeDir, name)) // only succeeds when empty
 }
 
+// maxArtifactBytes caps one streamed artifact: the tar.gz entry guard is
+// relative (100x the archive), so raw downloads need an absolute floor —
+// no legitimate tool is multiple GiB, and the sha check only runs after
+// the full stream lands.
+const maxArtifactBytes = 10 << 30
+
+// copyLimited streams src to dst with a hard cap of limit bytes: the dest
+// never grows past limit, even to discover the excess.
+func copyLimited(dst io.Writer, src io.Reader, limit int64) (int64, error) {
+	n, err := io.Copy(dst, io.LimitReader(src, limit))
+	if err != nil {
+		return n, err
+	}
+	if extra, _ := io.Copy(io.Discard, io.LimitReader(src, 1)); extra > 0 {
+		return limit, fmt.Errorf("stream exceeds %d-byte cap", limit)
+	}
+	return n, nil
+}
+
 // fetchArtifact stages one artifact into the store at
 // <storeDir>/<name>/<version>/usr/bin/<name>, mode 0755. A real existing
 // entry is a store hit: never refetched, even if the source changed
@@ -52,6 +71,13 @@ func fetchArtifact(storeDir, name, version, src, sha256hex, entryPath string) (s
 		return "", nil
 	}
 	final := filepath.Join(entry, "usr", "bin", name)
+	// Resolve local symlinks up front: errors then name the file actually
+	// read, and archive detection sees the real suffix.
+	if !strings.HasPrefix(src, "http://") && !strings.HasPrefix(src, "https://") {
+		if resolved, err := filepath.EvalSymlinks(src); err == nil {
+			src = resolved
+		}
+	}
 	// path is only meaningful for tar.gz sources: pairing it with a raw
 	// src means the author expected extraction — error, never ignore.
 	archive := isTarGZ(src)
@@ -103,7 +129,7 @@ func fetchArtifact(storeDir, name, version, src, sha256hex, entryPath string) (s
 		return "", fmt.Errorf("artifact %s: %w", name, err)
 	}
 	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(f, h), rc); err != nil {
+	if _, err := copyLimited(io.MultiWriter(f, h), rc, maxArtifactBytes); err != nil {
 		f.Close()
 		cleanupArtifact(storeDir, name, entry)
 		return "", fmt.Errorf("artifact %s: %s: read: %w", name, src, err)

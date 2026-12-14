@@ -721,3 +721,51 @@ func TestExtractTarGZHostileEntries(t *testing.T) {
 		t.Errorf("symlink-only archive must error with the contents listing, got %v", err)
 	}
 }
+
+// A streamed artifact is capped before it can fill the disk: the cap must
+// bite even though sha verification happens only after the full stream.
+func TestCopyLimitedCaps(t *testing.T) {
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "out")
+	f, err := os.Create(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := copyLimited(f, strings.NewReader(strings.Repeat("x", 10)), 4)
+	f.Close()
+	if err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("10 bytes into a 4-byte cap must error naming the cap, got n=%d err=%v", n, err)
+	}
+	if n > 4 {
+		t.Errorf("copied %d bytes past the 4-byte cap", n)
+	}
+	if st, _ := os.Stat(dst); st.Size() > 4 {
+		t.Errorf("destination grew to %d bytes past the cap", st.Size())
+	}
+	// under the cap: clean pass-through
+	f2, _ := os.Create(filepath.Join(dir, "out2"))
+	n2, err2 := copyLimited(f2, strings.NewReader("abc"), 4)
+	f2.Close()
+	if err2 != nil || n2 != 3 {
+		t.Errorf("under-cap copy: n=%d err=%v", n2, err2)
+	}
+}
+
+// A symlinked local src is resolved before the error is built: the report
+// names the file that was actually read, not the link.
+func TestFetchArtifactSymlinkSrc(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "real-bin")
+	if err := os.WriteFile(target, []byte("bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link-bin")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	store := filepath.Join(dir, "store")
+	_, err := fetchArtifact(store, "tool", "v1", link, strings.Repeat("0", 64), "")
+	if err == nil || !strings.Contains(err.Error(), "real-bin") {
+		t.Fatalf("sha mismatch must name the resolved file, got %v", err)
+	}
+}
