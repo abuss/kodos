@@ -116,6 +116,13 @@ end
 merged.repos = {}
 for k, v in pairs(seed.repos or {}) do merged.repos[k] = v end
 for k, v in pairs(user.repos or {}) do
+    -- a repo literally named github/artifact would steal package pins
+    -- past the badge-based collision guard in install_artifacts
+    if k == "artifact" or k == "github" then
+        io.stderr:write("USER ERROR: $.repos." .. k
+            .. ": repo name is reserved for artifact provenance badges\n")
+        os.exit(1)
+    end
     if system_repos[k] or merged.repos[k] ~= nil then
         io.stderr:write("USER ERROR: repos are append-only: cannot redefine " .. k .. "\n")
         os.exit(1)

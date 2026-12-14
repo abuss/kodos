@@ -486,6 +486,12 @@ function M.validate(conf)
         end
     end
     for rname, r in pairs(conf.repositories or {}) do
+        -- a repo literally named github/artifact would steal package
+        -- pins past the badge-based collision guard in install_artifacts
+        if rname == "artifact" or rname == "github" then
+            errs[#errs + 1] = "$.repositories." .. rname
+                .. ": repo name is reserved for artifact provenance badges"
+        end
         if type(r) == "table" and type(r.url) == "string"
            and not r.url:match("^file:///") then
             errs[#errs + 1] = "$.repositories." .. rname
