@@ -581,4 +581,12 @@ uerrs = validate.validateUser({ artifacts = { { name = "a",
 assert(umsg(uerrs):find("tag and sha256 must both be present"),
        "user-side tag-without-sha not caught: " .. umsg(uerrs))
 
+-- repo names reserved for the artifact provenance badges (#104 M7):
+-- a config repo literally named github/artifact would steal package
+-- pins past the badge-based collision guard in install_artifacts.
+local hasResv = scratch_layer("_scratch_reserved.lua", [[
+return { repositories = { github = { url = "file:///x" } } }
+]])
+assert(hasResv("$.repositories.github"), "repo named github must be rejected")
+
 print("PASS: schema validation (clean configs + AUR validation test)")

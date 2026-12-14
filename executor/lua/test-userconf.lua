@@ -270,5 +270,11 @@ must_fail("{}", [[{ artifacts = { { name = "a", src = "/x/a", sha256 = string.re
   release = { owner = "o", repo = "r", tag = "v", asset = "a.tar.gz" } } } }]],
     "SCHEMA ERROR: $.artifacts[1]: exactly one of src or release is required")
 
+-- repo names reserved for the artifact provenance badges (#104 M7)
+must_fail("{}", [[{ repos = { artifact = { type = "apk", mirror = "https://user" } } }]],
+    "USER ERROR: $.repos.artifact: repo name is reserved for artifact provenance badges")
+must_fail("{}", [[{ repos = { github = { type = "apk", mirror = "https://user" } } }]],
+    "USER ERROR: $.repos.github: repo name is reserved for artifact provenance badges")
+
 os.execute("rm -rf " .. dir)
 print("PASS: userconf merge, schema, and errors")
