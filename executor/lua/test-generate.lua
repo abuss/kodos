@@ -272,6 +272,29 @@ assert(ft:find('"path": "/etc/kodos/secrets.json"', 1, true)
        "files writes must precede install_packages")
 os.remove("_scratch_files.lua")
 
+-- #105: artifacts stanza emits an install_artifacts action, ~/ absolutized
+local f_art = assert(io.open("_scratch_artifacts.lua", "w"))
+f_art:write([[
+return { artifacts = {
+    { name = "mytool", src = "~/build/mytool", sha256 = string.rep("ab", 32) },
+    { name = "corp", src = "https://ci.example.com/agent", sha256 = string.rep("cd", 32),
+      version = "1.4.2" },
+} }
+]])
+f_art:close()
+local art = run("../../example/eszkoz/system.lua", "_scratch_artifacts.lua")
+assert(art:find('"op": "install_artifacts"', 1, true), "install_artifacts action not emitted")
+assert(art:find('"name": "mytool"', 1, true) and art:find('"sha256": "' .. string.rep("ab", 32) .. '"', 1, true),
+       "artifact stanza must reach the action")
+assert(not art:find('"src": "~/', 1, true), "~/ must be absolutized in the emitted src")
+assert(art:find('"src": "https://ci.example.com/agent"', 1, true), "URL src must pass through")
+assert(art:find('"version": "1.4.2"', 1, true), "declared version must reach the action")
+-- rank 8: after install_packages, before create_generation
+assert(art:find('"op": "install_artifacts"', 1, true) > art:find('"op": "install_packages"', 1, true)
+       and art:find('"op": "install_artifacts"', 1, true) < art:find('"op": "create_generation"', 1, true),
+       "install_artifacts must sit between install_packages and create_generation")
+os.remove("_scratch_artifacts.lua")
+
 -- files src: binary payloads (face/background images) travel as base64
 -- with an explicit encoding tag; src resolves relative to the declaring layer
 local bbin = assert(io.open("_scratch_blob.bin", "wb"))

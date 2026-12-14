@@ -163,8 +163,8 @@ service — validate enforces both.
 
 The environment seed merges with the user's own `~/.config/kodos/config.lua`
 (the user config accepts only `packages`, `files`, `fetch`, `repos`,
-`config` — see the root README). Environment packages are NOT installed by
-system `apply`; the user level owns them.
+`config`, `artifacts` — see the root README). Environment packages are NOT
+installed by system `apply`; the user level owns them.
 
 **Files** — managed single-file writes (generic `write_file` actions):
 
@@ -192,6 +192,28 @@ enable = true } } }`.
 
 **Local repositories** — `repositories = { myrepo = { url =
 "file:///srv/repo", src = "/srv/repo" } }` (last-write-wins per name).
+
+**Artifacts** — user-vouched, sha256-pinned binaries: a home for
+self-built tools (`install_artifacts`, beside `install_packages`):
+
+    artifacts = {
+        { name = "mytool", src = "~/build/mytool",
+          sha256 = "3a6f...64 hex..." },
+        { name = "corp-agent", src = "https://ci.example.com/agent",
+          sha256 = "9b2c...64 hex...", version = "1.4.2" },
+    },
+
+`sha256` is mandatory and IS the version: the store dir and lock pin use
+the declared `version` label when present, else `sha-` + the first 12
+hex chars. `src` must be an `https://` URL, an absolute path, or `~/...`
+(a relative path is a validation error). The name must not collide with
+any package name — both would be pins in one map. Bytes stream through
+sha256 verification BEFORE landing: a mismatch or unreachable src aborts
+the apply with no store residue. A declared entry is a store hit — never
+refetched, even when the source changed underneath; to refresh, change
+the sha256 or delete the store entry (the documented AUR escape). The
+same section works in the user config, where artifacts land in
+`~/.local/usr/bin` (pins print as `pin name ver [artifact]`).
 
 ## Layering
 

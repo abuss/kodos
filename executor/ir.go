@@ -15,8 +15,8 @@ import (
 type pkgPin struct {
 	Version  string `json:"version"`
 	Checksum string `json:"checksum"`
-	Repo     string `json:"repo,omitempty"`    // ALPM section (core/extra); apk omits it
-	Arch     string `json:"arch,omitempty"`    // ALPM tarball arch component (x86_64|any)
+	Repo     string `json:"repo,omitempty"` // ALPM section (core/extra); apk omits it
+	Arch     string `json:"arch,omitempty"` // ALPM tarball arch component (x86_64|any)
 }
 
 // checkDistro: this build implements the alpine/apk and arch/pacman-family
@@ -34,17 +34,17 @@ func checkDistro(af *actionsFile, meta *metadata) error {
 }
 
 type metadata struct {
-	SchemaVersion int               `json:"schema_version"`
-	Generation    int               `json:"generation"`
-	Distro        string            `json:"distro"`
+	SchemaVersion int    `json:"schema_version"`
+	Generation    int    `json:"generation"`
+	Distro        string `json:"distro"`
 	// Kernel carries the lockfile's resolved kernel pin (e.g.
 	// "linux-7.3.6-arch1-1") through generation.json so the GRUB menu can
 	// name it (#8); without the field the rewrite drops it silently.
-	Kernel        string            `json:"kernel,omitempty"`
-	Packages      map[string]pkgPin `json:"packages"`
-	Timestamp     string            `json:"timestamp,omitempty"`
-	ConfigHash    string            `json:"config_hash,omitempty"`
-	KernelArgs    []string          `json:"kernel_args"`
+	Kernel     string            `json:"kernel,omitempty"`
+	Packages   map[string]pkgPin `json:"packages"`
+	Timestamp  string            `json:"timestamp,omitempty"`
+	ConfigHash string            `json:"config_hash,omitempty"`
+	KernelArgs []string          `json:"kernel_args"`
 }
 
 type actionsFile struct {
@@ -66,9 +66,10 @@ var opRank = map[string]int{
 	// rank check (odin btrfs reinstall). Same rank = any interleaving holds.
 	"partition_disk": 1, "format": 2, "create_swap": 2, "mount": 4,
 	"copy_tree": 5, "configure_repos": 6, "write_file": 7,
-	"install_packages":         8,
-	"install_aur_packages":     8, // same rank: emitted right after install_packages
-	"configure_locale": 11, "configure_keyboard": 12, "configure_timezone": 13,
+	"install_packages":     8,
+	"install_aur_packages": 8, // same rank: emitted right after install_packages
+	"install_artifacts":    8, // #105: sha-pinned binaries, likewise index-independent
+	"configure_locale":     11, "configure_keyboard": 12, "configure_timezone": 13,
 	"load_kernel_modules": 14, "set_kernel_arguments": 15,
 	"configure_service": 16, "configure_network": 17,
 	"create_generation": 18, "activate_generation": 19,
