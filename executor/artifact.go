@@ -252,27 +252,48 @@ func stageArtifact(storeDir string, a artifactSpec) (pkgPin, error) {
 	return pkgPin{Version: ver, Checksum: sha, Repo: repo}, nil
 }
 
+// parseGitRepo splits a git.stanza repo field ("github:owner/repo") into
+// owner and repo. The host is named explicitly in the config; only github
+// exists for now (validate.lua says the same thing to users).
+func parseGitRepo(s string) (owner, repo string, err error) {
+	scheme, rest, ok := strings.Cut(s, ":")
+	if !ok || scheme == "" {
+		return "", "", fmt.Errorf("git.repo: missing host prefix (use github:owner/repo)")
+	}
+	if scheme != "github" {
+		return "", "", fmt.Errorf("git.repo: unsupported host %q: only github for now", scheme)
+	}
+	if owner, repo, ok = strings.Cut(rest, "/"); !ok || owner == "" || repo == "" {
+		return "", "", fmt.Errorf("git.repo: malformed %q (want github:owner/repo)", s)
+	}
+	return owner, repo, nil
+}
+
 // artifactSpecFrom decodes one install_artifacts payload map. The pairing
 // guards mirror validate.lua's check_artifacts: defense in depth, the Lua
 // gate is what users actually see.
 func artifactSpecFrom(m map[string]any) (artifactSpec, error) {
 	a := artifactSpec{Name: field(m, "name"), Version: field(m, "version"),
 		Src: field(m, "src"), Sha256: field(m, "sha256"), Path: field(m, "path")}
-	if rm, ok := m["release"].(map[string]any); ok {
-		a.Release = &artifactRelease{Owner: field(rm, "owner"), Repo: field(rm, "repo"),
+	if rm, ok := m["git"].(map[string]any); ok {
+		owner, repo, perr := parseGitRepo(field(rm, "repo"))
+		if perr != nil {
+			return a, fmt.Errorf("install_artifacts: %s: %v", a.Name, perr)
+		}
+		a.Release = &artifactRelease{Owner: owner, Repo: repo,
 			Tag: field(rm, "tag"), Asset: field(rm, "asset")}
 	}
 	switch {
 	case a.Name == "":
 		return a, fmt.Errorf("install_artifacts: name required")
 	case a.Release != nil && a.Src != "":
-		return a, fmt.Errorf("install_artifacts: %s: exactly one of src or release is required", a.Name)
+		return a, fmt.Errorf("install_artifacts: %s: exactly one of src or git is required", a.Name)
 	case a.Release != nil:
 		if (a.Release.Tag == "") != (a.Sha256 == "") {
-			return a, fmt.Errorf("install_artifacts: %s: release tag and sha256 must both be present (pinned) or both absent (opt-in latest)", a.Name)
+			return a, fmt.Errorf("install_artifacts: %s: git tag and sha256 must both be present (pinned) or both absent (opt-in latest)", a.Name)
 		}
-		if a.Release.Asset == "" || a.Release.Owner == "" || a.Release.Repo == "" {
-			return a, fmt.Errorf("install_artifacts: %s: release owner/repo/asset required", a.Name)
+		if a.Release.Asset == "" {
+			return a, fmt.Errorf("install_artifacts: %s: git asset required", a.Name)
 		}
 	case a.Src == "" || a.Sha256 == "":
 		return a, fmt.Errorf("install_artifacts: name/src/sha256 required, got %q %q %q", a.Name, a.Src, a.Sha256)

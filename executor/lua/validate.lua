@@ -274,7 +274,7 @@ M.schema = {
         } } } },
 
         -- #105: user-vouched sha256-pinned binaries (local path or URL).
-        -- #104: src XOR release; with release, tag XOR sha pairing and the
+        -- #104: src XOR git; with git, tag XOR sha pairing and the
         -- sha-when-src rules are cross-checked in M.validate (check_artifacts).
         artifacts = { optional = { array_of = { record = {
             name = "string",
@@ -283,8 +283,8 @@ M.schema = {
             version = { optional = "string" },
             into = { optional = "string" },
             path = { optional = "string" },
-            release = { optional = { record = {
-                owner = "string", repo = "string", asset = "string",
+            git = { optional = { record = {
+                repo = "string", asset = "string",
                 tag = { optional = "string" },
             } } },
         } } } },
@@ -322,16 +322,26 @@ local function check_artifacts(arts, pkg_names, prefix, errs)
             if a.into ~= nil and a.into ~= "bin" then
                 errs[#errs + 1] = ap .. '.into: only "bin" is supported (got ' .. tostring(a.into) .. ")"
             end
-            -- #104: exactly one of src/release; with release, tag and sha256
+            -- #104: exactly one of src/git; with git, tag and sha256
             -- must pair (pinned) or both stay absent (opt-in latest); a plain
             -- src entry still requires its sha (the pin IS the version).
-            local has_src, has_rel = type(a.src) == "string", type(a.release) == "table"
-            if has_src == has_rel then
-                errs[#errs + 1] = ap .. ": exactly one of src or release is required"
-            elseif has_rel then
-                if (a.release.tag ~= nil) ~= (a.sha256 ~= nil) then
+            local has_src, has_git = type(a.src) == "string", type(a.git) == "table"
+            if has_src == has_git then
+                errs[#errs + 1] = ap .. ": exactly one of src or git is required"
+            elseif has_git then
+                if (a.git.tag ~= nil) ~= (a.sha256 ~= nil) then
                     errs[#errs + 1] = ap .. ".sha256: tag and sha256 must both be present "
                         .. "(pinned) or both absent (opt-in latest)"
+                end
+                -- the host is named explicitly in git.repo; only github: exists for now
+                if type(a.git.repo) == "string" then
+                    local scheme = a.git.repo:match("^([%a%w_-]+):")
+                    if not scheme then
+                        errs[#errs + 1] = ap .. ".git.repo: missing host prefix (use github:owner/repo)"
+                    elseif scheme ~= "github" then
+                        errs[#errs + 1] = ap .. ".git.repo: unsupported host '" .. scheme
+                            .. "': only github for now"
+                    end
                 end
             elseif type(a.sha256) ~= "string" then
                 errs[#errs + 1] = ap .. ".sha256: missing required field"
@@ -377,8 +387,8 @@ function M.validateUser(env)
             version = { optional = "string" },
             into = { optional = "string" },
             path = { optional = "string" },
-            release = { optional = { record = {
-                owner = "string", repo = "string", asset = "string",
+            git = { optional = { record = {
+                repo = "string", asset = "string",
                 tag = { optional = "string" },
             } } },
         } } } },

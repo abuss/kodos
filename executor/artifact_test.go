@@ -509,8 +509,8 @@ func TestInstallArtifactsReleaseStanza(t *testing.T) {
 	t.Setenv("KODOS_GITHUB_API", srv.URL)
 	e.resolved = map[string]string{"glibc": "2.40"}
 	act := map[string]any{"artifacts": []any{
-		map[string]any{"name": "tool", "sha256": shaOfFile(t, archive), "release": map[string]any{
-			"owner": "o", "repo": "r", "tag": "v1.2.3", "asset": "tool_linux.tar.gz"}},
+		map[string]any{"name": "tool", "sha256": shaOfFile(t, archive), "git": map[string]any{
+			"repo": "github:o/r", "tag": "v1.2.3", "asset": "tool_linux.tar.gz"}},
 	}}
 	if err := e.installArtifacts(act); err != nil {
 		t.Fatal(err)
@@ -644,14 +644,16 @@ func TestReleaseAssetURLEscaping(t *testing.T) {
 
 func TestArtifactSpecFromGuards(t *testing.T) {
 	for desc, m := range map[string]map[string]any{
-		"both src and release": {"name": "t", "src": "/x", "sha256": strings.Repeat("ab", 32),
-			"release": map[string]any{"owner": "o", "repo": "r", "tag": "v1", "asset": "a.tgz"}},
-		"tag without sha": {"name": "t", "release": map[string]any{"owner": "o", "repo": "r", "tag": "v1", "asset": "a.tgz"}},
-		"sha without tag": {"name": "t", "sha256": strings.Repeat("ab", 32), "release": map[string]any{"owner": "o", "repo": "r", "asset": "a.tgz"}},
-		"empty asset":     {"name": "t", "sha256": strings.Repeat("ab", 32), "release": map[string]any{"owner": "o", "repo": "r", "tag": "v1", "asset": ""}},
-		"empty owner":     {"name": "t", "sha256": strings.Repeat("ab", 32), "release": map[string]any{"owner": "", "repo": "r", "tag": "v1", "asset": "a.tgz"}},
-		"empty repo":      {"name": "t", "sha256": strings.Repeat("ab", 32), "release": map[string]any{"owner": "o", "repo": "", "tag": "v1", "asset": "a.tgz"}},
-		"neither src/rel": {"name": "t", "sha256": strings.Repeat("ab", 32)},
+		"both src and git": {"name": "t", "src": "/x", "sha256": strings.Repeat("ab", 32),
+			"git": map[string]any{"repo": "github:o/r", "tag": "v1", "asset": "a.tgz"}},
+		"tag without sha": {"name": "t", "git": map[string]any{"repo": "github:o/r", "tag": "v1", "asset": "a.tgz"}},
+		"sha without tag": {"name": "t", "sha256": strings.Repeat("ab", 32), "git": map[string]any{"repo": "github:o/r", "asset": "a.tgz"}},
+		"empty asset":     {"name": "t", "sha256": strings.Repeat("ab", 32), "git": map[string]any{"repo": "github:o/r", "tag": "v1", "asset": ""}},
+		"empty owner":     {"name": "t", "sha256": strings.Repeat("ab", 32), "git": map[string]any{"repo": "github:/r", "tag": "v1", "asset": "a.tgz"}},
+		"empty repo":      {"name": "t", "sha256": strings.Repeat("ab", 32), "git": map[string]any{"repo": "github:o/", "tag": "v1", "asset": "a.tgz"}},
+		"bad host scheme": {"name": "t", "sha256": strings.Repeat("ab", 32), "git": map[string]any{"repo": "gitlab:o/r", "tag": "v1", "asset": "a.tgz"}},
+		"no host prefix":  {"name": "t", "sha256": strings.Repeat("ab", 32), "git": map[string]any{"repo": "o/r", "tag": "v1", "asset": "a.tgz"}},
+		"neither src/git": {"name": "t", "sha256": strings.Repeat("ab", 32)},
 	} {
 		if _, err := artifactSpecFrom(m); err == nil {
 			t.Errorf("%s: must error", desc)

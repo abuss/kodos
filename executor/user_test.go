@@ -2615,7 +2615,7 @@ func TestUserApplyArtifactRelease(t *testing.T) {
 	t.Setenv("KODOS_GITHUB_API", srvURL)
 
 	userPath := filepath.Join(t.TempDir(), "config.lua")
-	userLua := fmt.Sprintf(`return { packages = { { repo = "base", name = "dummy" } }, artifacts = { { name = "mytool", sha256 = %q, release = { owner = "o", repo = "r", tag = "v1.2.3", asset = "mytool_linux.tar.gz" } } } }`, sha)
+	userLua := fmt.Sprintf(`return { packages = { { repo = "base", name = "dummy" } }, artifacts = { { name = "mytool", sha256 = %q, git = { repo = "github:o/r", tag = "v1.2.3", asset = "mytool_linux.tar.gz" } } } }`, sha)
 	if err := os.WriteFile(userPath, []byte(userLua), 0o600); err != nil {
 		t.Fatal(err)
 	}
