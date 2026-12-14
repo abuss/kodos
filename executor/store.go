@@ -768,11 +768,15 @@ func (s *system) activateGeneration(generation string) error {
 	for _, e := range entries {
 		name := e.Name()
 		if name == "etc_default" || name == "etc_store" || name == "root" || name == "home" ||
-			name == "proc" || name == "sys" {
+			name == "proc" || name == "sys" || name == "kod" {
 			// proc/sys: pseudo-fs, never package-owned. Present in a
 			// generation tree only as contamination from a crashed round
 			// that merged the mounted chroot pseudo-fs (2026-11-20:
 			// drivers_probe junk aborted activation) - never merge live.
+			// kod: kodos' private generation root — never package-owned.
+			// Present only as hook-sweep shadow residue (runPostInstalls)
+			// or a genChrootSh bind leftover; its `current` link would
+			// replace the activation alias in the live /kod — never merge.
 			continue
 		}
 		item := filepath.Join(generation, name)

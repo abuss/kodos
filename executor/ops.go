@@ -1217,6 +1217,33 @@ func (e *executor) runPostInstalls(genDir string, toInstall map[string]string) e
 	if err := os.MkdirAll(filepath.Join(genDir, "tmp"), 0o755); err != nil {
 		return err
 	}
+	// merged-usr aliases (bin/sbin/lib -> /kod/generation/current/usr/*, the
+	// shape createGeneration writes for merged-usr packages) are kod-rooted
+	// absolutes; inside this tree-only chroot nothing makes /kod resolvable
+	// and every hook dies on the /bin/sh interpreter (odin 2026-12-13:
+	// ENOENT twice — shebang exec + chrootSh fallback). Shadow it in-tree
+	// for the sweep: current -> THIS generation, so aliases resolve to the
+	// new tree's own tools — first install (no live current to point at)
+	// included. Removed after the sweep; activateGeneration skips a kod
+	// entry, so even crash residue can never merge into the live /kod.
+	shadow := filepath.Join(genDir, "kod", "generation", "current")
+	shadowCreated := false
+	if !lexists(shadow) {
+		if err := os.MkdirAll(filepath.Dir(shadow), 0o755); err != nil {
+			return err
+		}
+		if err := os.Symlink("../..", shadow); err != nil {
+			return err
+		}
+		shadowCreated = true
+	}
+	defer func() {
+		if shadowCreated {
+			os.Remove(shadow)
+			os.Remove(filepath.Dir(shadow))
+			os.Remove(filepath.Join(genDir, "kod")) // rmdir: only when empty
+		}
+	}()
 	if err := ensureGenChrootMounts(genDir); err != nil {
 		return fmt.Errorf("gen-chroot mounts: %w", err)
 	}
