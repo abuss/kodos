@@ -1123,5 +1123,42 @@ func selftestHookSweepNS() {
 		check(os.IsNotExist(snErr), "remove-only hook (and the curated systemctl one) must never execute")
 	}
 
+	// (d) merged-usr alias sweep (odin 2026-12-13 selfupdate failure): the
+	// gen tree carries kod-rooted top-level aliases (bin ->
+	// /kod/generation/current/usr/bin, the shape createGeneration writes
+	// for merged-usr packages like arch's filesystem). Nothing in the sweep
+	// chroot made /kod resolvable, so every hook died on the /bin/sh
+	// interpreter (ENOENT twice: shebang exec + chrootSh fallback). The
+	// sweep must resolve the aliases in-tree and leave no residue.
+	{
+		genDir5 := filepath.Join(chroot, "kod", "generation", "5")
+		for _, d := range []string{"usr/bin", "etc", "tmp", "fake-dev"} {
+			check(os.MkdirAll(filepath.Join(genDir5, d), 0o755) == nil, "mkdir gen5/"+d)
+		}
+		check(os.WriteFile(filepath.Join(genDir5, "usr", "bin", "sh"), src, 0o755) == nil, "gen5 sh")
+		stageMuslInterp(genDir5)
+		// fake /dev (no mount namespace in the fixture): a symlink whose
+		// target resolves only INSIDE the chroot + a regular null file for
+		// the dispatch trailer's >/dev/null guards.
+		check(os.WriteFile(filepath.Join(genDir5, "fake-dev", "null"), nil, 0o666) == nil, "gen5 fake null")
+		check(os.Symlink("/fake-dev", filepath.Join(genDir5, "dev")) == nil, "gen5 /dev link")
+		// createGeneration's alias shape, verbatim.
+		check(os.Symlink("/kod/generation/current/usr/bin", filepath.Join(genDir5, "bin")) == nil, "gen5 bin alias")
+		check(os.MkdirAll(filepath.Join(storeDir, "aliasPkg", "1.0"), 0o755) == nil, "mkdir store/aliasPkg")
+		check(os.WriteFile(filepath.Join(storeDir, "aliasPkg", "1.0", ".INSTALL"),
+			[]byte("#!/bin/sh\npost_install() { echo \"$1\" > /etc/alimarker; }\n"), 0o755) == nil,
+			"write aliasPkg .INSTALL")
+
+		meta5 := &metadata{Generation: 5}
+		e6 := &executor{s: s, meta: meta5, hookRunlevels: map[string]bool{}}
+		err = e6.runPostInstalls(genDir5, map[string]string{"aliasPkg": "1.0"})
+		check(err == nil, "merged-usr alias sweep must resolve /bin in-tree: %v", err)
+		amarker, _ := os.ReadFile(filepath.Join(genDir5, "etc", "alimarker"))
+		check(strings.TrimSpace(string(amarker)) == "1.0",
+			"alias sweep: post_install must run via the alias-resolved /bin/sh, got %q", string(amarker))
+		_, kodErr := os.Lstat(filepath.Join(genDir5, "kod"))
+		check(os.IsNotExist(kodErr), "the sweep must not leave a kod shadow in the generation tree")
+	}
+
 	fmt.Println("PASS: executor selftest (hook-sweep intra-/bin/sh dependency, positive+negative)")
 }
