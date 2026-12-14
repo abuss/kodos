@@ -215,14 +215,16 @@ the sha256 or delete the store entry (the documented AUR escape). The
 same section works in the user config, where artifacts land in
 `~/.local/usr/bin` (pins print as `pin name ver [artifact]`).
 
-Instead of `src`, an entry may name a GitHub release asset with
-`release`; `sha256` then pins the ARCHIVE bytes — the number the
-release's `checksums.txt` publishes for that asset:
+Instead of `src`, an entry may name a GitHub release asset with `git`;
+`repo` carries the host as an explicit `github:` scheme prefix (only
+`github:` exists for now — anything else is a validation error), and
+`sha256` then pins the ARCHIVE bytes — the number the release's
+`checksums.txt` publishes for that asset:
 
     artifacts = {
         { name = "platypus",
-          release = { owner = "abuss", repo = "platypus",
-                      tag = "v0.2.1", asset = "platypus_Linux_x86_64.tar.gz" },
+          git = { repo = "github:abuss/platypus",
+                  tag = "v0.2.1", asset = "platypus_Linux_x86_64.tar.gz" },
           sha256 = "e8a8...64 hex..." },
     },
 

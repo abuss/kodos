@@ -257,18 +257,18 @@ must_fail("{}", [[{ packages = { { repo = "base", name = "mytool" } },
   artifacts = { { name = "mytool", src = "/x/mytool", sha256 = string.rep("ab", 32) } } }]],
     "SCHEMA ERROR: $.artifacts[1].name: artifact 'mytool' collides with a package name (both would be pins in one map)")
 
--- #104: release stanza reaches the profile JSON (no src, no crash)
+-- #104: git stanza reaches the profile JSON (no src, no crash)
 out = run("{}", [[{ artifacts = {
   { name = "platypus", sha256 = string.rep("ab", 32),
-    release = { owner = "abuss", repo = "platypus", tag = "v0.2.1",
-                asset = "platypus_Linux_x86_64.tar.gz" } },
+    git = { repo = "github:abuss/platypus", tag = "v0.2.1",
+            asset = "platypus_Linux_x86_64.tar.gz" } },
 } }]])
-assert(out:find('"release"', 1, true) and out:find('"owner": "abuss"', 1, true),
-       "release stanza not emitted into profile JSON")
-assert(out:find('"tag": "v0.2.1"', 1, true), "release tag not emitted")
+assert(out:find('"git"', 1, true) and out:find('"repo": "github:abuss/platypus"', 1, true),
+       "git stanza not emitted into profile JSON")
+assert(out:find('"tag": "v0.2.1"', 1, true), "git tag not emitted")
 must_fail("{}", [[{ artifacts = { { name = "a", src = "/x/a", sha256 = string.rep("ab", 32),
-  release = { owner = "o", repo = "r", tag = "v", asset = "a.tar.gz" } } } }]],
-    "SCHEMA ERROR: $.artifacts[1]: exactly one of src or release is required")
+  git = { repo = "github:o/r", tag = "v", asset = "a.tar.gz" } } } }]],
+    "SCHEMA ERROR: $.artifacts[1]: exactly one of src or git is required")
 
 -- repo names reserved for the artifact provenance badges (#104 M7)
 must_fail("{}", [[{ repos = { artifact = { type = "apk", mirror = "https://user" } } }]],

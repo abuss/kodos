@@ -47,12 +47,11 @@ type userArtifact struct {
 	Sha256  string `json:"sha256"`
 	Version string `json:"version"`
 	Path    string `json:"path"`
-	Release *struct {
-		Owner string `json:"owner"`
+	Git     *struct {
 		Repo  string `json:"repo"`
 		Tag   string `json:"tag"`
 		Asset string `json:"asset"`
-	} `json:"release"`
+	} `json:"git"`
 }
 
 type userFile struct {
@@ -561,12 +560,11 @@ func userApply(args []string) error {
 	// last-write-wins between pins.
 	artSeen := map[string]bool{}
 	for _, art := range decoded.Artifacts {
-		if art.Name == "" || (art.Src == "") == (art.Release == nil) {
-			return fmt.Errorf("user artifacts: exactly one of src or release required for %s", art.Name)
+		if art.Name == "" || (art.Src == "") == (art.Git == nil) {
+			return fmt.Errorf("user artifacts: exactly one of src or git required for %s", art.Name)
 		}
-		if art.Release != nil && ((art.Release.Tag == "") != (art.Sha256 == "") ||
-			art.Release.Owner == "" || art.Release.Repo == "" || art.Release.Asset == "") {
-			return fmt.Errorf("user artifacts: %s: release tag+sha256 must pair (or both be absent) and owner/repo/asset are required", art.Name)
+		if art.Git != nil && ((art.Git.Tag == "") != (art.Sha256 == "") || art.Git.Asset == "") {
+			return fmt.Errorf("user artifacts: %s: git tag+sha256 must pair (or both be absent) and asset is required", art.Name)
 		}
 		if _, dup := pins[art.Name]; dup || artSeen[art.Name] {
 			return fmt.Errorf("user artifacts: %s collides with an existing package or artifact pin", art.Name)
@@ -574,9 +572,13 @@ func userApply(args []string) error {
 		artSeen[art.Name] = true
 		spec := artifactSpec{Name: art.Name, Version: art.Version,
 			Src: art.Src, Sha256: art.Sha256, Path: art.Path}
-		if art.Release != nil {
-			spec.Release = &artifactRelease{Owner: art.Release.Owner, Repo: art.Release.Repo,
-				Tag: art.Release.Tag, Asset: art.Release.Asset}
+		if art.Git != nil {
+			owner, repo, gerr := parseGitRepo(art.Git.Repo)
+			if gerr != nil {
+				return fmt.Errorf("user artifacts: %s: %v", art.Name, gerr)
+			}
+			spec.Release = &artifactRelease{Owner: owner, Repo: repo,
+				Tag: art.Git.Tag, Asset: art.Git.Asset}
 		}
 		pin, err := stageArtifact(userStore, spec)
 		if err != nil {

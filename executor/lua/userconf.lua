@@ -229,7 +229,7 @@ if user.artifacts and #user.artifacts > 0 then
         local b = { name = a.name, src = a.src, sha256 = a.sha256 }
         if a.version then b.version = a.version end
         if a.path then b.path = a.path end
-        if a.release then b.release = a.release end
+        if a.git then b.git = a.git end
         if b.src and b.src:sub(1, 2) == "~/" then b.src = home_env .. b.src:sub(2) end
         arts[i] = b
     end

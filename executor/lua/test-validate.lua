@@ -529,55 +529,68 @@ uerrs = validate.validateUser({
 })
 assert(umsg(uerrs):find("collides", 1, true), "user-side collision not caught: " .. umsg(uerrs))
 
--- #104: release stanzas
+-- #104: git stanzas (host explicit via the repo scheme prefix)
 has = scratch_layer("_scratch_rel1.lua", [[
 return { artifacts = { { name = "p", sha256 = string.rep("ab", 32),
-  release = { owner = "o", repo = "r", tag = "v1", asset = "p_linux.tar.gz" } } } }
+  git = { repo = "github:o/r", tag = "v1", asset = "p_linux.tar.gz" } } } }
 ]])
 local ok2, why2 = has("$.artifacts")
-assert(not ok2, "good release stanza rejected: " .. tostring(why2))
+assert(not ok2, "good git stanza rejected: " .. tostring(why2))
 
 has = scratch_layer("_scratch_rel2.lua", [[
 return { artifacts = { { name = "p", src = "/x/p", sha256 = string.rep("ab", 32),
-  release = { owner = "o", repo = "r", tag = "v1", asset = "p.tar.gz" } } } }
+  git = { repo = "github:o/r", tag = "v1", asset = "p.tar.gz" } } } }
 ]])
-assert(has("exactly one of src or release"), "src+release together not caught")
+assert(has("exactly one of src or git"), "src+git together not caught")
 
 has = scratch_layer("_scratch_rel3.lua", [[
 return { artifacts = { { name = "p", sha256 = string.rep("ab", 32),
   version = "1" } } }
 ]])
-assert(has("exactly one of src or release"), "neither src nor release not caught")
+assert(has("exactly one of src or git"), "neither src nor git not caught")
 
 has = scratch_layer("_scratch_rel4.lua", [[
 return { artifacts = { { name = "p",
-  release = { owner = "o", repo = "r", tag = "v1", asset = "p.tar.gz" } } } }
+  git = { repo = "github:o/r", tag = "v1", asset = "p.tar.gz" } } } }
 ]])
 assert(has("tag and sha256 must both be present"), "tag without sha not caught")
 
 has = scratch_layer("_scratch_rel5.lua", [[
 return { artifacts = { { name = "p", sha256 = string.rep("ab", 32),
-  release = { owner = "o", repo = "r", asset = "p.tar.gz" } } } }
+  git = { repo = "github:o/r", asset = "p.tar.gz" } } } }
 ]])
 assert(has("tag and sha256 must both be present"), "sha without tag not caught")
 
 has = scratch_layer("_scratch_rel6.lua", [[
 return { artifacts = { { name = "p",
-  release = { owner = "o", repo = "r" } } } }
+  git = { repo = "github:o/r" } } } }
 ]])
-assert(has("$.artifacts[1].release.asset: missing required field"), "release without asset not caught")
+assert(has("$.artifacts[1].git.asset: missing required field"), "git without asset not caught")
 
 -- opt-in latest (no tag, no sha) is VALID config
 has = scratch_layer("_scratch_rel7.lua", [[
 return { artifacts = { { name = "p",
-  release = { owner = "o", repo = "r", asset = "p.tar.gz" } } } }
+  git = { repo = "github:o/r", asset = "p.tar.gz" } } } }
 ]])
 local ok3, why3 = has("$.artifacts")
 assert(not ok3, "opt-in latest rejected: " .. tostring(why3))
 
+-- the host must be named explicitly, and only github: exists for now
+has = scratch_layer("_scratch_rel8.lua", [[
+return { artifacts = { { name = "p", sha256 = string.rep("ab", 32),
+  git = { repo = "gitlab:o/r", tag = "v1", asset = "p.tar.gz" } } } }
+]])
+assert(has("unsupported host 'gitlab'"), "non-github host scheme not caught")
+
+has = scratch_layer("_scratch_rel9.lua", [[
+return { artifacts = { { name = "p", sha256 = string.rep("ab", 32),
+  git = { repo = "o/r", tag = "v1", asset = "p.tar.gz" } } } }
+]])
+assert(has("missing host prefix"), "repo without host prefix not caught")
+
 -- user-side sees the same pairing guards
 uerrs = validate.validateUser({ artifacts = { { name = "a",
-    release = { owner = "o", repo = "r", tag = "v1", asset = "a.tar.gz" } } } })
+    git = { repo = "github:o/r", tag = "v1", asset = "a.tar.gz" } } } })
 assert(umsg(uerrs):find("tag and sha256 must both be present"),
        "user-side tag-without-sha not caught: " .. umsg(uerrs))
 
