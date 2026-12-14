@@ -1100,6 +1100,7 @@ func gcUserStore(genRoot, userStore string) error {
 			if err := os.RemoveAll(verDir); err != nil {
 				return err
 			}
+			os.Remove(verDir + ".pin-sha") // sweep the artifact sha record too
 			freed++
 		}
 		if rest, err := os.ReadDir(pkgDir); err == nil && len(rest) == 0 {

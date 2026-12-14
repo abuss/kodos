@@ -295,6 +295,23 @@ assert(art:find('"op": "install_artifacts"', 1, true) > art:find('"op": "install
        "install_artifacts must sit between install_packages and create_generation")
 os.remove("_scratch_artifacts.lua")
 
+-- #104: release/path pass through, nil src must not crash the emitter
+local f_rel = assert(io.open("_scratch_release.lua", "w"))
+f_rel:write([[
+return { artifacts = {
+    { name = "platypus", sha256 = string.rep("ab", 32), path = "platypus",
+      release = { owner = "abuss", repo = "platypus", tag = "v0.2.1",
+                  asset = "platypus_Linux_x86_64.tar.gz" } },
+} }
+]])
+f_rel:close()
+local rel = run("../../example/eszkoz/system.lua", "_scratch_release.lua")
+assert(rel:find('"release"', 1, true) and rel:find('"owner": "abuss"', 1, true)
+       and rel:find('"tag": "v0.2.1"', 1, true) and rel:find('"asset": "platypus_Linux_x86_64.tar.gz"', 1, true),
+       "release stanza must reach the action payload")
+assert(rel:find('"path": "platypus"', 1, true), "path field must pass through")
+os.remove("_scratch_release.lua")
+
 -- files src: binary payloads (face/background images) travel as base64
 -- with an explicit encoding tag; src resolves relative to the declaring layer
 local bbin = assert(io.open("_scratch_blob.bin", "wb"))

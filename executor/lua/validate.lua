@@ -274,12 +274,19 @@ M.schema = {
         } } } },
 
         -- #105: user-vouched sha256-pinned binaries (local path or URL).
-        -- sha256 is MANDATORY — the pin IS the version. src/into shapes and
-        -- name collisions are cross-checked in M.validate below.
+        -- #104: src XOR release; with release, tag XOR sha pairing and the
+        -- sha-when-src rules are cross-checked in M.validate (check_artifacts).
         artifacts = { optional = { array_of = { record = {
-            name = "string", src = "string", sha256 = "string",
+            name = "string",
+            src = { optional = "string" },
+            sha256 = { optional = "string" },
             version = { optional = "string" },
             into = { optional = "string" },
+            path = { optional = "string" },
+            release = { optional = { record = {
+                owner = "string", repo = "string", asset = "string",
+                tag = { optional = "string" },
+            } } },
         } } } },
 
         -- optional desktop configuration: display manager and enabled desktops
@@ -314,6 +321,20 @@ local function check_artifacts(arts, pkg_names, prefix, errs)
             end
             if a.into ~= nil and a.into ~= "bin" then
                 errs[#errs + 1] = ap .. '.into: only "bin" is supported (got ' .. tostring(a.into) .. ")"
+            end
+            -- #104: exactly one of src/release; with release, tag and sha256
+            -- must pair (pinned) or both stay absent (opt-in latest); a plain
+            -- src entry still requires its sha (the pin IS the version).
+            local has_src, has_rel = type(a.src) == "string", type(a.release) == "table"
+            if has_src == has_rel then
+                errs[#errs + 1] = ap .. ": exactly one of src or release is required"
+            elseif has_rel then
+                if (a.release.tag ~= nil) ~= (a.sha256 ~= nil) then
+                    errs[#errs + 1] = ap .. ".sha256: tag and sha256 must both be present "
+                        .. "(pinned) or both absent (opt-in latest)"
+                end
+            elseif type(a.sha256) ~= "string" then
+                errs[#errs + 1] = ap .. ".sha256: missing required field"
             end
             if type(a.name) == "string" then
                 if seen[a.name] then
@@ -350,9 +371,16 @@ function M.validateUser(env)
         config = { optional = "any" },   -- namespaces checked by settings dispatch
         fetch = { optional = { dict_of = fetch_spec } },
         artifacts = { optional = { array_of = { record = {
-            name = "string", src = "string", sha256 = "string",
+            name = "string",
+            src = { optional = "string" },
+            sha256 = { optional = "string" },
             version = { optional = "string" },
             into = { optional = "string" },
+            path = { optional = "string" },
+            release = { optional = { record = {
+                owner = "string", repo = "string", asset = "string",
+                tag = { optional = "string" },
+            } } },
         } } } },
     } }
     local errs = {}

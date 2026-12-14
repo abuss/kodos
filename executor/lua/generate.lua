@@ -369,7 +369,9 @@ if conf.artifacts and #conf.artifacts > 0 then
     for i, a in ipairs(conf.artifacts) do
         local b = { name = a.name, src = a.src, sha256 = a.sha256 }
         if a.version then b.version = a.version end
-        if b.src:sub(1, 2) == "~/" then b.src = home .. b.src:sub(2) end
+        if a.path then b.path = a.path end
+        if a.release then b.release = a.release end
+        if b.src and b.src:sub(1, 2) == "~/" then b.src = home .. b.src:sub(2) end
         arts[i] = b
     end
     act("install_artifacts", { artifacts = arts })

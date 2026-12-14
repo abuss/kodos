@@ -46,6 +46,13 @@ type userArtifact struct {
 	Src     string `json:"src"`
 	Sha256  string `json:"sha256"`
 	Version string `json:"version"`
+	Path    string `json:"path"`
+	Release *struct {
+		Owner string `json:"owner"`
+		Repo  string `json:"repo"`
+		Tag   string `json:"tag"`
+		Asset string `json:"asset"`
+	} `json:"release"`
 }
 
 type userFile struct {
@@ -554,18 +561,28 @@ func userApply(args []string) error {
 	// last-write-wins between pins.
 	artSeen := map[string]bool{}
 	for _, art := range decoded.Artifacts {
-		if art.Name == "" || art.Src == "" || art.Sha256 == "" {
-			return fmt.Errorf("user artifacts: name/src/sha256 required")
+		if art.Name == "" || (art.Src == "") == (art.Release == nil) {
+			return fmt.Errorf("user artifacts: exactly one of src or release required for %s", art.Name)
+		}
+		if art.Release != nil && ((art.Release.Tag == "") != (art.Sha256 == "") ||
+			art.Release.Owner == "" || art.Release.Repo == "" || art.Release.Asset == "") {
+			return fmt.Errorf("user artifacts: %s: release tag+sha256 must pair (or both be absent) and owner/repo/asset are required", art.Name)
 		}
 		if _, dup := pins[art.Name]; dup || artSeen[art.Name] {
 			return fmt.Errorf("user artifacts: %s collides with an existing package or artifact pin", art.Name)
 		}
 		artSeen[art.Name] = true
-		ver := artifactVersion(art.Version, art.Sha256)
-		if err := fetchArtifact(userStore, art.Name, ver, art.Src, art.Sha256); err != nil {
+		spec := artifactSpec{Name: art.Name, Version: art.Version,
+			Src: art.Src, Sha256: art.Sha256, Path: art.Path}
+		if art.Release != nil {
+			spec.Release = &artifactRelease{Owner: art.Release.Owner, Repo: art.Release.Repo,
+				Tag: art.Release.Tag, Asset: art.Release.Asset}
+		}
+		pin, err := stageArtifact(userStore, spec)
+		if err != nil {
 			return err
 		}
-		pins[art.Name] = pkgPin{Version: ver, Checksum: art.Sha256, Repo: "artifact"}
+		pins[art.Name] = pin
 	}
 	for _, pkg := range uc.Packages {
 		// flatpak ids never pin (state, not store entries), and AUR names
@@ -580,7 +597,11 @@ func userApply(args []string) error {
 	}
 	for _, art := range decoded.Artifacts {
 		if p, ok := pins[art.Name]; ok {
-			fmt.Printf("pin %s %s [artifact]\n", art.Name, p.Version)
+			badge := ""
+			if p.Repo != "" {
+				badge = " [" + p.Repo + "]"
+			}
+			fmt.Printf("pin %s %s%s\n", art.Name, p.Version, badge)
 		}
 	}
 

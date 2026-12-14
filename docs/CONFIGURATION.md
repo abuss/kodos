@@ -215,6 +215,28 @@ the sha256 or delete the store entry (the documented AUR escape). The
 same section works in the user config, where artifacts land in
 `~/.local/usr/bin` (pins print as `pin name ver [artifact]`).
 
+Instead of `src`, an entry may name a GitHub release asset with
+`release`; `sha256` then pins the ARCHIVE bytes — the number the
+release's `checksums.txt` publishes for that asset:
+
+    artifacts = {
+        { name = "platypus",
+          release = { owner = "abuss", repo = "platypus",
+                      tag = "v0.2.1", asset = "platypus_Linux_x86_64.tar.gz" },
+          sha256 = "e8a8...64 hex..." },
+    },
+
+The archive is verified before anything lands, then one regular-file
+entry is extracted into the same store contract (`usr/bin/<name>`,
+0755). By default that entry is the archive-root file named exactly
+`<name>`; `path = "sub/dir/tool"` selects a nested entry instead. Only
+`.tar.gz`/`.tgz` extract; any other asset stages raw. Omitting BOTH
+`tag` and `sha256` opts into resolving GitHub's latest release at apply
+time: it prints a loud `UNPINNED` warning — the pin freezes at fetch
+(store entries are never refetched) and nothing rolls it yet until
+#103 lands — so omit them only on purpose. Release pins print as
+`pin name tag [github]`.
+
 ## Layering
 
 Layers are ordinary config tables merged over the base with these rules
