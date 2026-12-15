@@ -6,6 +6,8 @@
 -- these; rollback = activate an older generation file.
 --
 -- Usage: lua lockfile.lua <generation-number> <APKINDEX|<repo>.desc...> -- <config.lua> [layer.lua ...]
+--        lua lockfile.lua <generation-number> --consume <lock.json> -- <config.lua> [layer.lua ...]  (#103)
+--        lua lockfile.lua --install-set -- <config.lua> [layer.lua ...]                              (#103)
 -- Index input: extracted apk index text (`tar -xzOf main.apkindex.tar.gz APKINDEX`),
 -- or .tar.gz directly (auto-extracted via tar). ALPM (arch) sync DBs: pass the
 -- extracted `desc` member text named after its repo (core.desc, extra.desc);
@@ -60,12 +62,44 @@ local function read_index(path)
 end
 
 -- ====== CLI ======
+-- #103: --install-set mode (record side): print the config's requested
+-- names as JSON, config only — no indexes, no closure. Arch-only: the
+-- lock lifecycle ships arch-first (consume mode says the same for apply).
+if arg[1] == "--install-set" then
+    local sep0
+    for i = 1, #arg do
+        if arg[i] == "--" then sep0 = i break end
+    end
+    if not sep0 or sep0 == 1 then
+        print("usage: lua lockfile.lua --install-set -- <config.lua> [layer.lua ...]")
+        os.exit(1)
+    end
+    local cfiles = {}
+    for i = sep0 + 1, #arg do cfiles[#cfiles + 1] = arg[i] end
+    local conf = resolve.load(cfiles)
+    local serrs = validate.validate(conf)
+    if #serrs > 0 then
+        for _, e in ipairs(serrs) do io.stderr:write("SCHEMA ERROR: " .. e .. "\n") end
+        os.exit(1)
+    end
+    local backend = resolve.backend_for(conf)
+    if backend.name ~= "arch" then
+        io.stderr:write("LOCK ERROR: lock lifecycle is arch-only for now\n")
+        os.exit(1)
+    end
+    local inames = resolve.install_set(conf, backend, false)
+    table.sort(inames)
+    print(json.encode({ requested = inames }))
+    return
+end
+
 local sep
 for i = 1, #arg do
     if arg[i] == "--" then sep = i break end
 end
 if not sep or sep < 3 then
     print("usage: lua lockfile.lua <generation> [-noboot] <APKINDEX...> -- <config.lua> [layer.lua ...]")
+    print("       lua lockfile.lua <generation> --consume <lock.json> -- <config.lua> [layer.lua ...]")
     os.exit(1)
 end
 -- -noboot (used by the wants lock: kodos shell, user apply): do NOT join
@@ -78,9 +112,19 @@ for i = 2, sep - 1 do
     if arg[i] == "-noboot" then noboot = true end
 end
 local generation = assert(tonumber(arg[1]), "generation number must be an integer")
+-- #103: --consume <lock.json> mode — the lock IS the closure: no indexes,
+-- no solver. The flag+path occupy arg[2..3]; they are not index paths.
+local consume
+if arg[2] == "--consume" then
+    consume = arg[3]
+    if not consume then
+        io.stderr:write("LOCK ERROR: --consume needs a lock.json path\n")
+        os.exit(1)
+    end
+end
 local index, allrec, ipaths = {}, {}, {}
 local archMode = false
-for i = 2, sep - 1 do
+for i = (consume and 4 or 2), sep - 1 do
     if arg[i] ~= "-noboot" then
         ipaths[#ipaths + 1] = arg[i]
         local text = read_text(arg[i])
@@ -138,6 +182,94 @@ local function walk(t)
     end
 end
 walk(conf)
+
+-- ====== #103: consume mode — reproduce a recorded lock, no indexes ======
+if consume then
+    -- consumption gate: arch-only for now, BEFORE anything else (a lock on
+    -- an apk host is never a silent live fallback)
+    if backend.name ~= "arch" then
+        io.stderr:write("LOCK ERROR: lock consumption is arch-only for now "
+                        .. "(run 'kodos lock unlock' to go back to live resolve)\n")
+        os.exit(1)
+    end
+    local h, oerr = io.open(consume)
+    if not h then
+        io.stderr:write("LOCK ERROR: malformed lockfile: " .. tostring(oerr) .. "\n")
+        os.exit(1)
+    end
+    local text = h:read("*a")
+    h:close()
+    local lock = json.decode(text)
+    local why
+    if type(lock) ~= "table" then
+        why = "not a JSON object"
+    elseif lock.schema_version ~= 1 then
+        why = "schema_version " .. tostring(lock.schema_version)
+    elseif lock.kind ~= "kodos-lock" then
+        why = "kind " .. tostring(lock.kind)
+    elseif lock.distro ~= backend.name then
+        why = "distro " .. tostring(lock.distro) .. " (host is " .. backend.name .. ")"
+    end
+    if why then
+        io.stderr:write("LOCK ERROR: malformed lockfile: " .. why .. "\n")
+        os.exit(1)
+    end
+    local names = resolve.install_set(conf, backend, false)
+    local reqset, nameset = {}, {}
+    for _, n in ipairs(lock.requested or {}) do reqset[n] = true end
+    for _, n in ipairs(names) do nameset[n] = true end
+    local drift
+    for _, n in ipairs(names) do
+        if not reqset[n] or not (lock.packages or {})[n] then
+            drift = ("config requests %s but the lock has no entry (run 'kodos lock update')"):format(n)
+            break
+        end
+    end
+    if not drift then
+        for _, n in ipairs(lock.requested or {}) do
+            if not nameset[n] then
+                drift = ("config no longer requests %s but the lock carries it (run 'kodos lock update')"):format(n)
+                break
+            end
+        end
+    end
+    if not drift then
+        -- pinset holds only repo=base version pins (the walk above rejects
+        -- anything else); a pin the lock disagrees with is config drift
+        for n, want in pairs(pinset) do
+            local rec = (lock.packages or {})[n]
+            if rec and rec.version ~= want then
+                drift = ("lock pins %s=%s but config pins %s=%s (run 'kodos lock update')"):format(n, rec.version, n, want)
+                break
+            end
+        end
+    end
+    if drift then
+        io.stderr:write("LOCK ERROR: " .. drift .. "\n")
+        os.exit(1)
+    end
+    local kernel_variant, kpkgs = resolve.kernel(conf, backend)
+    local kernel = ""
+    if kpkgs and kpkgs[1] and lock.packages[kpkgs[1]] then
+        kernel = kpkgs[1] .. "-" .. lock.packages[kpkgs[1]].version
+    end
+    local total = 0
+    for _ in pairs(lock.packages) do total = total + 1 end
+    print(json.encode({
+        schema_version = 1,
+        kind = "kodos-generation",
+        generation = generation,
+        distro = backend.name,
+        kernel_variant = kernel_variant or "",
+        kernel = kernel,
+        packages = lock.packages,
+        flatpak = resolve.flatpak_plan(conf),
+        locked_count = total,
+        requested_count = #names,
+        requested = names,
+    }))
+    return
+end
 
 -- resolve + lock every distro package name
 local names, dropped = resolve.install_set(conf, backend, noboot)
@@ -272,6 +404,9 @@ local kernel_variant, kpkgs
 if not noboot then
     kernel_variant, kpkgs = resolve.kernel(conf, backend)
 end
+local reqnames = {}
+for _, n in ipairs(names) do reqnames[#reqnames + 1] = n end
+table.sort(reqnames) -- stable array order -> deterministic output
 local total = 0
 for _ in pairs(locked) do total = total + 1 end
 print(json.encode({
@@ -285,6 +420,7 @@ print(json.encode({
     flatpak = fp,
     locked_count = total,      -- full closure (requests + deps)
     requested_count = #names,  -- config-declared names before apk closure
+    requested = reqnames,      -- #103: the same names, sorted
 }))
 if #dropped > 0 then
     io.stderr:write("dropped by backend: " .. table.concat(dropped, ", ") .. "\n")
