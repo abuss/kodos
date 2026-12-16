@@ -325,6 +325,18 @@ func (e *executor) installArtifacts(act map[string]any) error {
 			return fmt.Errorf("install_artifacts: %s is already pinned from repo %q version %s: "+
 				"the artifact stanza collides (rename one)", name, pin.Repo, pin.Version)
 		}
+		// #103: a locked re-apply pre-populates meta.Packages from the lock.
+		// Own-badge pin + store entry present -> the lock IS the resolution:
+		// stamp it, skip fetch and the UNPINNED warning entirely.
+		if pin, locked := e.meta.Packages[name]; locked &&
+			(pin.Repo == "artifact" || pin.Repo == "github") &&
+			isRealDir(filepath.Join(e.s.store(), name, pin.Version)) {
+			if e.resolved != nil {
+				e.resolved[name] = pin.Version
+			}
+			fmt.Printf("artifact %s %s (user-vouched, sha256-pinned)\n", name, pin.Version)
+			continue
+		}
 		pin, err := stageArtifact(e.s.store(), a)
 		if err != nil {
 			return err
