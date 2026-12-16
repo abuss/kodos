@@ -45,6 +45,7 @@ type executor struct {
 	mirror     string // captured from configure_repos (#6 always precedes #8)
 	branches   []string
 	localRepos []struct{ name, url, hostSrc string } // file:// repos from configure_repos
+	replayDate string                                // #103 PR 2: lock's archive date (YYYY-MM-DD); empty = dated ALA rungs inert
 
 	rootPart      string            // captured from mount / (bootloader needs UUID)
 	chrootMounted bool              // pseudo-fs mounted once
@@ -929,6 +930,16 @@ func (e *executor) fetchUnpackArch(name, version string) error {
 		urls = append(urls, archPkgURL(e.mirror, r, e.arch, name, version, pin.Arch))
 	}
 	urls = append(urls, archArchiveURL(archArchiveBase, name, version, pin.Arch))
+	// #103 PR 2: dated ALA replay — the lock's archive date and the days
+	// before it, pin's repo first. Inert without a loaded lock.
+	if e.replayDate != "" {
+		for _, d := range alaDateWalk(e.replayDate) {
+			prefix := archArchiveBase + "/repos/" + strings.ReplaceAll(d, "-", "/")
+			for _, r := range repos {
+				urls = append(urls, archPkgURL(prefix, r, e.arch, name, version, pin.Arch))
+			}
+		}
+	}
 	client := httpsClient(pkgFetchTimeout())
 	var lastErr error
 	var tried []string

@@ -213,3 +213,127 @@ func TestUnpackTarStreamReadOnlyDir(t *testing.T) {
 		t.Errorf("0555 dir mode not restored: %v %v", fi, err)
 	}
 }
+
+// TestFetchDatedRungReplay (#103 PR 2): with a lock's replay date set, a
+// fetch that misses the mirror AND the blob rungs replays from ALA's dated
+// tree, walking back from the archive date until a day serves the package.
+func TestFetchDatedRungReplay(t *testing.T) {
+	pkg := fixturePkgTzst(t)
+	sum := sha256.Sum256(pkg)
+
+	var mu sync.Mutex
+	datedHits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/repos/2026/12/14/core/") {
+			mu.Lock()
+			datedHits++
+			mu.Unlock()
+			w.Write(pkg)
+			return
+		}
+		http.NotFound(w, r) // mirror, blob, and the newer dated path all miss
+	}))
+	defer srv.Close()
+	oldBase := archArchiveBase
+	archArchiveBase = srv.URL
+	t.Cleanup(func() { archArchiveBase = oldBase })
+
+	pins := map[string]pkgPin{
+		"hello": {Version: "1.0-1", Checksum: hex.EncodeToString(sum[:]), Repo: "core", Arch: "x86_64"},
+	}
+	root := t.TempDir()
+	e := &executor{s: &system{chroot: root}, arch: "x86_64",
+		meta:       &metadata{Distro: "arch", Generation: 0, Packages: pins},
+		replayDate: "2026-12-15"}
+	e.mirror = srv.URL
+	e.branches = []string{"core"}
+
+	if err := e.fetchMissing(map[string]string{"hello": "1.0-1"}); err != nil {
+		t.Fatalf("dated replay failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "kod", "store", "hello", "1.0-1", "usr", "bin", "hello")); err != nil {
+		t.Errorf("store entry missing: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if datedHits == 0 {
+		t.Error("dated rung never served the package")
+	}
+}
+
+// TestFetchDatedRungShaMismatch: dated bytes that fail the sha256 pin are
+// fatal — no half-extracted store entry (same M4 rule as the mirror rung).
+func TestFetchDatedRungShaMismatch(t *testing.T) {
+	pkg := fixturePkgTzst(t)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/repos/") {
+			w.Write(pkg)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	oldBase := archArchiveBase
+	archArchiveBase = srv.URL
+	t.Cleanup(func() { archArchiveBase = oldBase })
+
+	pins := map[string]pkgPin{
+		"hello": {Version: "1.0-1", Checksum: strings.Repeat("0", 64), Repo: "core", Arch: "x86_64"},
+	}
+	root := t.TempDir()
+	e := &executor{s: &system{chroot: root}, arch: "x86_64",
+		meta:       &metadata{Distro: "arch", Generation: 0, Packages: pins},
+		replayDate: "2026-12-15"}
+	e.mirror = srv.URL
+	e.branches = []string{"core"}
+
+	err := e.fetchMissing(map[string]string{"hello": "1.0-1"})
+	if err == nil || !strings.Contains(err.Error(), "hello") {
+		t.Fatalf("sha mismatch must error naming the package, got: %v", err)
+	}
+	if _, serr := os.Stat(filepath.Join(root, "kod", "store", "hello")); !os.IsNotExist(serr) {
+		t.Errorf("failed fetch left a store dir behind: %v", serr)
+	}
+}
+
+// TestFetchNoReplayDateNoDatedTraffic: an unlocked host (no replay date)
+// must NEVER touch /repos/ — zero dated traffic, zero behavior change.
+func TestFetchNoReplayDateNoDatedTraffic(t *testing.T) {
+	pkg := fixturePkgTzst(t)
+
+	var mu sync.Mutex
+	reposHits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/repos/") {
+			mu.Lock()
+			reposHits++
+			mu.Unlock()
+			w.Write(pkg)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	oldBase := archArchiveBase
+	archArchiveBase = srv.URL
+	t.Cleanup(func() { archArchiveBase = oldBase })
+
+	pins := map[string]pkgPin{
+		"hello": {Version: "1.0-1", Checksum: func() string { s := sha256.Sum256(pkg); return hex.EncodeToString(s[:]) }(), Repo: "core", Arch: "x86_64"},
+	}
+	root := t.TempDir()
+	e := &executor{s: &system{chroot: root}, arch: "x86_64",
+		meta: &metadata{Distro: "arch", Generation: 0, Packages: pins}} // no replayDate
+	e.mirror = srv.URL
+	e.branches = []string{"core"}
+
+	if err := e.fetchMissing(map[string]string{"hello": "1.0-1"}); err == nil {
+		t.Fatal("fetch must fail: mirror/blob miss and dated rungs are inert")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if reposHits != 0 {
+		t.Errorf("unlocked host touched /repos/ %d times", reposHits)
+	}
+}

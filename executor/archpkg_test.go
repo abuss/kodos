@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -171,5 +172,22 @@ func TestPkgFetchTimeoutEnvOverride(t *testing.T) {
 	os.Setenv("KODOS_PKG_FETCH_TIMEOUT", "not-a-duration")
 	if got := pkgFetchTimeout(); got != 20*time.Minute {
 		t.Errorf("bad value = %v, want 20m default", got)
+	}
+}
+
+func TestAlaDateWalk(t *testing.T) {
+	want := []string{"2026-03-02", "2026-03-01", "2026-02-28", "2026-02-27",
+		"2026-02-26", "2026-02-25", "2026-02-24", "2026-02-23"}
+	if got := alaDateWalk("2026-03-02"); !reflect.DeepEqual(got, want) {
+		t.Errorf("alaDateWalk = %v, want %v", got, want)
+	}
+	if g := alaDateWalk("2024-03-01")[1]; g != "2024-02-29" { // leap day
+		t.Errorf("leap walk: %q", g)
+	}
+	if g := alaDateWalk("2026-01-01")[1]; g != "2025-12-31" { // year boundary
+		t.Errorf("year walk: %q", g)
+	}
+	if alaDateWalk("nonsense") != nil || alaDateWalk("") != nil {
+		t.Error("invalid replay date must yield nil (rungs inert)")
 	}
 }
