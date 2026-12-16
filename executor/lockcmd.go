@@ -49,6 +49,20 @@ func tryLoadLock(rootAbs string) (*lockFile, error) {
 	return loadLockFile(path)
 }
 
+// replayDateForRoot: the lock's replay date for a target root — "" when
+// there is no lock, the load error when malformed (fail closed, same
+// policy as apply/status).
+func replayDateForRoot(rootAbs string) (string, error) {
+	lf, err := tryLoadLock(rootAbs)
+	if err != nil {
+		return "", err
+	}
+	if lf == nil {
+		return "", nil
+	}
+	return lf.replayDate(), nil
+}
+
 // loadLockFile decodes and fail-closes: unknown schema_version or kind is a
 // hard error (same policy as loadMetadata, ir.go).
 func loadLockFile(path string) (*lockFile, error) {

@@ -295,6 +295,13 @@ func cmdExec(args []string) error {
 	}
 
 	e := &executor{s: &system{chroot: rootAbs, Distro: af.Distro}, meta: meta, arch: *arch, apk: *apkBin, metadataFileBytes: metaBytes, actionsFileBytes: afBytes}
+	// #103 PR 2: a lock under the target root enables dated ALA replay for
+	// fetches (malformed lock fails closed, same policy as apply/status).
+	rd, err := replayDateForRoot(rootAbs)
+	if err != nil {
+		return err
+	}
+	e.replayDate = rd
 	if *secrets != "" {
 		if err := loadJSON(*secrets, &e.secrets); err != nil {
 			return err

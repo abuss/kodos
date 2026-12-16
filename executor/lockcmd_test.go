@@ -332,3 +332,24 @@ func TestReplayDateFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestReplayDateForRoot(t *testing.T) {
+	dir := t.TempDir()
+	got, err := replayDateForRoot(dir) // no lock: inert, not an error
+	if err != nil || got != "" {
+		t.Fatalf("no lock: (%q, %v), want (\"\", nil)", got, err)
+	}
+	if err := writeLockFile(lockPathFor(dir), seedLock(t)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := replayDateForRoot(dir); err != nil || got != "2026-12-15" {
+		t.Fatalf("seeded lock: (%q, %v), want (\"2026-12-15\", nil)", got, err)
+	}
+	// malformed lock fails closed (same policy as apply/status)
+	if err := os.WriteFile(lockPathFor(dir), []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := replayDateForRoot(dir); err == nil {
+		t.Fatal("malformed lock must error, not stay inert")
+	}
+}
