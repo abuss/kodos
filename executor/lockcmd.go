@@ -28,6 +28,7 @@ type lockFile struct {
 	Distro           string            `json:"distro"`
 	SourceGeneration int               `json:"source_generation,omitempty"`
 	RecordedAt       string            `json:"recorded_at"`
+	ArchiveDate      string            `json:"archive_date,omitempty"` // PR 2: YYYY-MM-DD (UTC) the closure came from — enables dated ALA replay
 	Requested        []string          `json:"requested"`
 	Packages         map[string]pkgPin `json:"packages"`
 }
@@ -65,7 +66,33 @@ func loadLockFile(path string) (*lockFile, error) {
 	if lf.Kind != "kodos-lock" {
 		return nil, fmt.Errorf("%s: kind %q is not a kodos-lock", path, lf.Kind)
 	}
+	if lf.ArchiveDate != "" {
+		if _, err := time.Parse("2006-01-02", lf.ArchiveDate); err != nil {
+			return nil, fmt.Errorf("%s: malformed archive_date %q", path, lf.ArchiveDate)
+		}
+	}
 	return &lf, nil
+}
+
+// datePart: the YYYY-MM-DD part of an RFC3339 stamp; "" when unparseable.
+func datePart(stamp string) string {
+	if len(stamp) < 10 {
+		return ""
+	}
+	if _, err := time.Parse("2006-01-02", stamp[:10]); err != nil {
+		return ""
+	}
+	return stamp[:10]
+}
+
+// replayDate: the UTC date the closure came from (PR 2 dated replay):
+// archive_date if set, else recorded_at's date part when it parses, else ""
+// (dated rungs stay inert — never fabricate a date from garbage).
+func (lf *lockFile) replayDate() string {
+	if lf.ArchiveDate != "" {
+		return lf.ArchiveDate
+	}
+	return datePart(lf.RecordedAt)
 }
 
 // writeLockFile is atomic: temp file in the same directory + rename, 0644
@@ -196,8 +223,9 @@ func lockRecord(args []string) error {
 		return fmt.Errorf("lock record: no current generation under %s (%s)", genDir, why)
 	}
 	var gen struct {
-		Distro   string            `json:"distro"`
-		Packages map[string]pkgPin `json:"packages"`
+		Distro    string            `json:"distro"`
+		Timestamp string            `json:"timestamp"`
+		Packages  map[string]pkgPin `json:"packages"`
 	}
 	b, err := os.ReadFile(filepath.Join(genDir, strconv.Itoa(n), "generation.json"))
 	if err != nil {
@@ -213,6 +241,7 @@ func lockRecord(args []string) error {
 		Distro:           gen.Distro,
 		SourceGeneration: n,
 		RecordedAt:       time.Now().UTC().Format(time.RFC3339),
+		ArchiveDate:      datePart(gen.Timestamp), // "" -> replayDate falls back to recorded_at
 		Requested:        inst.Requested,
 		Packages:         gen.Packages,
 	}
@@ -310,6 +339,7 @@ func lockUpdate(args []string) error {
 		Kind:          "kodos-lock",
 		Distro:        res.Distro,
 		RecordedAt:    now,
+		ArchiveDate:   datePart(now),
 		Requested:     res.Requested,
 		Packages:      res.Packages,
 	}

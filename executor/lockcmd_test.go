@@ -20,6 +20,7 @@ func seedLock(t *testing.T) *lockFile {
 		Distro:           "arch",
 		SourceGeneration: 12,
 		RecordedAt:       "2026-12-15T00:00:00Z",
+		ArchiveDate:      "2026-12-15",
 		Requested:        []string{"bash", "linux"},
 		Packages: map[string]pkgPin{
 			"bash":  {Version: "5.3-p3", Checksum: "aaa", Repo: "core", Arch: "x86_64"},
@@ -217,7 +218,7 @@ func TestLockRecordE2E(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(genDir, "3"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	genJSON := `{"schema_version":1,"generation":3,"distro":"arch",` +
+	genJSON := `{"schema_version":1,"generation":3,"distro":"arch","timestamp":"2026-11-20T10:00:00Z",` +
 		`"packages":{"base":{"version":"2.4.10-1","checksum":"aaa"},` +
 		`"linux-firmware":{"version":"20261115-1","checksum":"bbb","repo":"extra","arch":"any"}}}`
 	if err := os.WriteFile(filepath.Join(genDir, "3", "generation.json"), []byte(genJSON), 0o600); err != nil {
@@ -254,6 +255,44 @@ func TestLockRecordE2E(t *testing.T) {
 	if lf.RecordedAt == "" {
 		t.Error("recorded_at empty")
 	}
+	if lf.ArchiveDate != "2026-11-20" {
+		t.Errorf("archive_date = %q, want 2026-11-20 (the generation timestamp's date)", lf.ArchiveDate)
+	}
+}
+
+func TestLockRecordNoTimestampFallsBack(t *testing.T) {
+	dir := t.TempDir()
+	root := t.TempDir()
+	cfg := writeCfg(t, dir, "config.lua", archConfigLua)
+
+	// generation JSON WITHOUT a timestamp: the lock's archive_date stays
+	// empty and replayDate falls back to recorded_at's date part.
+	genDir := filepath.Join(root, "kod", "generation")
+	if err := os.MkdirAll(filepath.Join(genDir, "3"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	genJSON := `{"schema_version":1,"generation":3,"distro":"arch",` +
+		`"packages":{"base":{"version":"2.4.10-1","checksum":"aaa"}}}`
+	if err := os.WriteFile(filepath.Join(genDir, "3", "generation.json"), []byte(genJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("3", filepath.Join(genDir, "current")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := cmdLock([]string{"record", "-root", root, cfg}); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+	lf, err := tryLoadLock(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lf.ArchiveDate != "" {
+		t.Errorf("archive_date = %q, want empty (generation has no timestamp)", lf.ArchiveDate)
+	}
+	if want := lf.RecordedAt[:10]; lf.replayDate() != want {
+		t.Errorf("replayDate = %q, want recorded_at's date %q", lf.replayDate(), want)
+	}
 }
 
 func TestLockRecordRejectsNonArch(t *testing.T) {
@@ -262,5 +301,34 @@ func TestLockRecordRejectsNonArch(t *testing.T) {
 	err := cmdLock([]string{"record", "-root", t.TempDir(), cfg})
 	if err == nil || !strings.Contains(err.Error(), "arch-only for now") {
 		t.Fatalf("want arch-only gate error, got %v", err)
+	}
+}
+
+func TestLockRejectsBadArchiveDate(t *testing.T) {
+	for _, bad := range []string{"2026-13-01", "2026-02-30", "yesterday", "20260101", "2026-1-5"} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "lock.json")
+		b, _ := json.Marshal(map[string]any{"schema_version": 1, "kind": "kodos-lock", "archive_date": bad})
+		if err := os.WriteFile(path, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadLockFile(path); err == nil || !strings.Contains(err.Error(), "archive_date") {
+			t.Errorf("archive_date %q: want error naming archive_date, got %v", bad, err)
+		}
+	}
+}
+
+func TestReplayDateFallback(t *testing.T) {
+	cases := []struct{ archive, recorded, want string }{
+		{"2026-12-15", "2026-12-16T00:00:00Z", "2026-12-15"},
+		{"", "2026-12-15T00:00:00Z", "2026-12-15"}, // pre-PR2 lock
+		{"", "garbage", ""},                        // rungs stay inert, never fabricate
+		{"", "", ""},
+	}
+	for _, c := range cases {
+		lf := &lockFile{ArchiveDate: c.archive, RecordedAt: c.recorded}
+		if got := lf.replayDate(); got != c.want {
+			t.Errorf("replayDate(archive=%q recorded=%q) = %q, want %q", c.archive, c.recorded, got, c.want)
+		}
 	}
 }
