@@ -268,8 +268,17 @@ pin and store entry skips re-fetch and its `UNPINNED` warning entirely.
 
 Lock consumption is arch-only for now: an apk host that carries a lock
 file fails closed rather than silently falling back to live resolve.
-Deferred: apk lock consumption, ALA dated-index replay (re-deriving a
-closed archive), and user-level locks.
+
+On a store-empty machine a locked apply can still rebuild: when the
+mirror and per-package archive rungs miss, fetches replay from ALA's
+dated repo snapshots (`archive.archlinux.org/repos/YYYY/MM/DD/`) — the
+lock's `archive_date` (written by `lock update`/`lock record`, falling
+back to `recorded_at`'s date) walked back up to 7 days. The lock's
+sha256 pins remain the only trust anchor; a dated fetch that mismatches
+fails closed like any other rung. AUR/artifact pins stay store-cache-only
+(nothing preserves old AUR builds).
+
+Deferred: apk lock consumption and user-level locks.
 
 ## Layering
 
