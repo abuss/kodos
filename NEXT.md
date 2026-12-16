@@ -609,3 +609,12 @@ explicit mounts section, kernel-modules/initrd mechanism, OpenRC user
 services, static-IP connections — plus the open issues #12 (Debian
 backend), #47 (config-block dotfile renderer), #67 (reflink-seeded user
 store).
+
+**Lockfile lifecycle (#103), PR 1 landed**: `kodos lock
+record|update|unlock` owns `<root>/kod/lock.json`; a locked apply skips
+index fetch and solver and reproduces the lock exactly (drift fails
+closed, remediation `kodos lock update`), `kodos status` reports the
+lock, artifact stanzas short-circuit on their own badge. Backlog:
+PR 2 = ALA dated-index replay (re-derive the closure from archived
+indexes), apk lock consumption (locked apk hosts fail closed until
+then), user-level locks.

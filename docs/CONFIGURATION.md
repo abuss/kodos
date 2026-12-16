@@ -239,6 +239,38 @@ time: it prints a loud `UNPINNED` warning — the pin freezes at fetch
 #103 lands — so omit them only on purpose. Release pins print as
 `pin name tag [github]`.
 
+## Reproducible applies (lockfile)
+
+`<root>/kod/lock.json` is the whole opt-in: no config key exists, the
+file's presence IS the switch. With it, `kodos apply` rolls forward
+strictly — no index fetch, no solver: the lock IS the closure and the
+apply reproduces its pins exactly. Any drift (config asks for a name the
+lock lacks, the lock holds a pin the config no longer requests, or a pin
+no longer matches) fails closed with one remediation: `kodos lock update`.
+Artifacts ride along — a locked re-apply whose stanza has its own-badge
+pin and store entry skips re-fetch and its `UNPINNED` warning entirely.
+
+    kodos lock record [-root DIR]   # stamp the CURRENT generation's closure
+    kodos lock update [-root DIR]   # deliberate full re-resolve (installs nothing)
+    kodos lock unlock [-root DIR]   # back to live resolve
+
+    $ sudo kodos lock record
+    lock: recorded gen 7, 486 pins
+
+    $ sudo kodos lock update
+    lock: +2 added, -1 removed, ~3 changed (487 pins)
+      added: broot fzf
+      removed: nano
+      changed: glibc musl
+
+    $ sudo kodos lock unlock
+    lock: removed /kod/lock.json
+
+Lock consumption is arch-only for now: an apk host that carries a lock
+file fails closed rather than silently falling back to live resolve.
+Deferred: apk lock consumption, ALA dated-index replay (re-deriving a
+closed archive), and user-level locks.
+
 ## Layering
 
 Layers are ordinary config tables merged over the base with these rules

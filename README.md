@@ -29,6 +29,10 @@ and `sh tools/drift.sh` (config package names vs. live repo indexes).
         install the machine onto a fresh disk from its config
     kodos status | rollback [N]
         list generations / boot default; activate an earlier generation
+    kodos lock record | update | unlock
+        the lockfile lifecycle: stamp the resolved closure, re-resolve
+        deliberately, or release — a locked apply then reproduces it
+        exactly (arch only for now)
     kodos user apply [-config FILE.lua] [-system FILE.lua]
     kodos user status | rollback [N] | shell
         per-user environment: generations under ~/.kodos, private store at
