@@ -32,6 +32,24 @@ func archArchiveURL(base, name, version, pkgArch string) string {
 		"/" + name + "/" + name + "-" + version + "-" + pkgArch + ".pkg.tar.zst"
 }
 
+// alaWalkBackDays: the exact archive date, then this many days back —
+// ALA's import lag is under a day, but a gap day must not end the walk.
+const alaWalkBackDays = 7
+
+// alaDateWalk: replay dates from replayDate backwards (inclusive), at most
+// alaWalkBackDays+1 entries. Invalid input yields nil (rungs stay inert).
+func alaDateWalk(replayDate string) []string {
+	d, err := time.Parse("2006-01-02", replayDate)
+	if err != nil {
+		return nil
+	}
+	out := make([]string, 0, alaWalkBackDays+1)
+	for i := 0; i <= alaWalkBackDays; i++ {
+		out = append(out, d.AddDate(0, 0, -i).Format("2006-01-02"))
+	}
+	return out
+}
+
 // pkgFetchTimeout is the per-package HTTP ceiling for Arch package downloads.
 // The Alpine-era 5m cap is too tight for a rolling mirror: a kernel from a slow
 // mirror or from archive.archlinux.org can be ~130 MB and needs more. Override

@@ -614,7 +614,9 @@ store).
 record|update|unlock` owns `<root>/kod/lock.json`; a locked apply skips
 index fetch and solver and reproduces the lock exactly (drift fails
 closed, remediation `kodos lock update`), `kodos status` reports the
-lock, artifact stanzas short-circuit on their own badge. Backlog:
-PR 2 = ALA dated-index replay (re-derive the closure from archived
-indexes), apk lock consumption (locked apk hosts fail closed until
-then), user-level locks.
+lock, artifact stanzas short-circuit on their own badge. **PR 2
+landed**: a store-empty locked apply replays missing pins from ALA's
+dated repo snapshots (`archive_date`, walked back ≤7 days, sha256-gated
+like every rung; rollback benefits via the same exec funnel). Backlog:
+apk lock consumption (locked apk hosts fail closed until then),
+user-level locks.
