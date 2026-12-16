@@ -415,9 +415,20 @@ func apply(o applyOpts) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	indexes, err := streamIndexes(mirror, branches, repoType, localRepos, tmp)
+
+	// #103: a lock file at <root>/kod/lock.json is the per-host opt-in to
+	// strict roll-forward: no index fetch, no solver — the lock IS the
+	// closure. Absent lock = today's live-resolve behavior, unchanged.
+	lf, err := tryLoadLock(rootAbs)
 	if err != nil {
-		return err
+		return err // malformed lock: fail closed before any side effect
+	}
+	var indexes []string
+	if lf == nil {
+		indexes, err = streamIndexes(mirror, branches, repoType, localRepos, tmp)
+		if err != nil {
+			return err
+		}
 	}
 
 	// 4. generation number: max existing + 1, never reused
@@ -426,11 +437,17 @@ func apply(o applyOpts) error {
 		return err
 	}
 
-	// 5. lock the closure against exactly these index snapshots
-	lockArgs := append([]string{strconv.Itoa(gen)}, indexes...)
+	// 5. lock the closure against exactly these index snapshots — or
+	// reproduce the recorded one (--consume; drift fails closed in lua)
+	var lockArgs []string
+	if lf == nil {
+		lockArgs = append([]string{strconv.Itoa(gen)}, indexes...)
+	} else {
+		lockArgs = []string{strconv.Itoa(gen), "--consume", lockPathFor(rootAbs)}
+	}
 	lockArgs = append(lockArgs, "--", entry)
 	lockArgs = append(lockArgs, o.layers...)
-	if apkAbs != "" {
+	if lf == nil && apkAbs != "" {
 		os.Setenv("KODOS_APK", apkAbs)
 		defer os.Unsetenv("KODOS_APK")
 	}

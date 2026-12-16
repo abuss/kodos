@@ -570,3 +570,52 @@ func TestRollbackGenBootable(t *testing.T) {
 		t.Fatalf("complete alpine gen must be bootable: %v", err)
 	}
 }
+
+// #103 task 6: status reports the lockfile state.
+func TestStatusLockLine(t *testing.T) {
+	root := t.TempDir()
+	var buf bytes.Buffer
+	if err := statusTo(&buf, root); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "lock: none (live resolve)") {
+		t.Errorf("absent lock must say so:\n%s", buf.String())
+	}
+
+	buf.Reset()
+	lock := &lockFile{SchemaVersion: 1, Kind: "kodos-lock", Distro: "arch",
+		SourceGeneration: 12, RecordedAt: "2026-12-15T09:30:00Z",
+		Requested: []string{"a", "b"},
+		Packages:  map[string]pkgPin{"a": {Version: "1"}, "b": {Version: "2"}}}
+	if err := writeLockFile(lockPathFor(root), lock); err != nil {
+		t.Fatal(err)
+	}
+	if err := statusTo(&buf, root); err != nil {
+		t.Fatal(err)
+	}
+	if out := buf.String(); !strings.Contains(out, "lock: 2026-12-15, gen 12, 2 pins, arch") {
+		t.Errorf("recorded lock line missing:\n%s", out)
+	}
+
+	// rolled: `lock update` output carries no source_generation
+	buf.Reset()
+	lock.SourceGeneration = 0
+	if err := writeLockFile(lockPathFor(root), lock); err != nil {
+		t.Fatal(err)
+	}
+	if err := statusTo(&buf, root); err != nil {
+		t.Fatal(err)
+	}
+	if out := buf.String(); !strings.Contains(out, "lock: 2026-12-15, rolled, 2 pins, arch") {
+		t.Errorf("rolled lock must report 'rolled':\n%s", out)
+	}
+
+	// corrupt lock: fatal, never hidden behind the generation table
+	buf.Reset()
+	if err := os.WriteFile(lockPathFor(root), []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := statusTo(&buf, root); err == nil {
+		t.Error("corrupt lock must fail status loudly")
+	}
+}

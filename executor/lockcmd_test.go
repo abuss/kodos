@@ -1,0 +1,266 @@
+package main
+
+// lockcmd_test.go — the #103 lockfile type: round-trip, fail-closed gates,
+// atomic write. Plain testing style, mirroring ir_test.go.
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func seedLock(t *testing.T) *lockFile {
+	t.Helper()
+	return &lockFile{
+		SchemaVersion:    1,
+		Kind:             "kodos-lock",
+		Distro:           "arch",
+		SourceGeneration: 12,
+		RecordedAt:       "2026-12-15T00:00:00Z",
+		Requested:        []string{"bash", "linux"},
+		Packages: map[string]pkgPin{
+			"bash":  {Version: "5.3-p3", Checksum: "aaa", Repo: "core", Arch: "x86_64"},
+			"glibc": {Version: "2.43-r0", Checksum: "bbb"},
+		},
+	}
+}
+
+func TestLockRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lock.json")
+	in := seedLock(t)
+	if err := writeLockFile(path, in); err != nil {
+		t.Fatalf("writeLockFile: %v", err)
+	}
+	got, err := loadLockFile(path)
+	if err != nil {
+		t.Fatalf("loadLockFile: %v", err)
+	}
+	if !reflect.DeepEqual(in, got) {
+		t.Errorf("round-trip mismatch:\n in %#v\n got %#v", in, got)
+	}
+}
+
+func TestLockRejectsWrongKind(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lock.json")
+	b, _ := json.Marshal(map[string]any{"schema_version": 1, "kind": "kodos-generation"})
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := loadLockFile(path)
+	if err == nil || !strings.Contains(err.Error(), "kodos-lock") {
+		t.Fatalf("want error naming kodos-lock, got %v", err)
+	}
+}
+
+func TestLockRejectsBadSchemaVersion(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lock.json")
+	b, _ := json.Marshal(map[string]any{"schema_version": 2, "kind": "kodos-lock"})
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := loadLockFile(path)
+	if err == nil || !strings.Contains(err.Error(), "schema_version") {
+		t.Fatalf("want error naming schema_version, got %v", err)
+	}
+}
+
+func TestLockMalformedJSON(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lock.json")
+	if err := os.WriteFile(path, []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadLockFile(path); err == nil {
+		t.Fatal("want error on malformed JSON")
+	}
+}
+
+func TestTryLoadLockMissingIsNotAnError(t *testing.T) {
+	dir := t.TempDir()
+	lf, err := tryLoadLock(dir)
+	if lf != nil || err != nil {
+		t.Fatalf("want (nil, nil) for missing lock, got (%v, %v)", lf, err)
+	}
+}
+
+func TestWriteLockFileModeAndReload(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lock.json")
+	if err := writeLockFile(path, seedLock(t)); err != nil {
+		t.Fatalf("writeLockFile: %v", err)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o644 {
+		t.Errorf("mode = %v, want 0644", fi.Mode().Perm())
+	}
+	if _, err := loadLockFile(path); err != nil {
+		t.Errorf("re-load: %v", err)
+	}
+}
+
+// ---- Task 3: cmdLock (record/update/unlock) ----
+
+func TestLockDiff(t *testing.T) {
+	old := &lockFile{Packages: map[string]pkgPin{
+		"a": {Version: "1", Checksum: "x"},
+		"b": {Version: "1", Checksum: "x"},
+		"c": {Version: "1", Checksum: "x"}, // changed below
+		"d": {Version: "1", Checksum: "x"}, // only in old
+	}}
+	nw := &lockFile{Packages: map[string]pkgPin{
+		"a": {Version: "1", Checksum: "x"},
+		"b": {Version: "1", Checksum: "x"},
+		"c": {Version: "2", Checksum: "x"},
+		"e": {Version: "1", Checksum: "x"}, // only in new
+	}}
+	added, removed, changed := lockDiff(old, nw)
+	if !reflect.DeepEqual(added, []string{"e"}) {
+		t.Errorf("added = %v, want [e]", added)
+	}
+	if !reflect.DeepEqual(removed, []string{"d"}) {
+		t.Errorf("removed = %v, want [d]", removed)
+	}
+	if !reflect.DeepEqual(changed, []string{"c"}) {
+		t.Errorf("changed = %v, want [c]", changed)
+	}
+	// empty old => all added
+	added, removed, _ = lockDiff(&lockFile{}, old)
+	if len(added) != 4 || len(removed) != 0 {
+		t.Errorf("empty old: added=%v removed=%v, want all 4 added, none removed", added, removed)
+	}
+}
+
+func TestFormatLockDiffTruncation(t *testing.T) {
+	var added []string
+	for i := 0; i < 25; i++ {
+		added = append(added, "pkg"+string(rune('a'+i%26))+strings.Repeat("x", i))
+	}
+	out := formatLockDiff(added, nil, nil, 988)
+	if !strings.Contains(out, "lock: +25 added, -0 removed, ~0 changed (988 pins)") {
+		t.Errorf("count line missing:\n%s", out)
+	}
+	if !strings.Contains(out, "... and 5 more") {
+		t.Errorf("truncation note missing:\n%s", out)
+	}
+}
+
+func TestLockUnlockE2E(t *testing.T) {
+	root := t.TempDir()
+	if err := writeLockFile(lockPathFor(root), seedLock(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmdLock([]string{"unlock", "-root", root}); err != nil {
+		t.Fatalf("unlock: %v", err)
+	}
+	if _, err := os.Stat(lockPathFor(root)); !os.IsNotExist(err) {
+		t.Fatalf("lock still present after unlock: %v", err)
+	}
+	if err := cmdLock([]string{"unlock", "-root", root}); err != nil {
+		t.Fatalf("second unlock must not error: %v", err)
+	}
+}
+
+// minimal valid arch config (empty {} tables classify as arrays in
+// validate.lua, so every dict slot needs a real entry; users is optional)
+const archConfigLua = `return {
+    repos = { base = { type = "arch", mirror = "https://mirror.rackspace.com/archlinux",
+                       branches = { "core", "extra" } } },
+    system = { host_name = "test", locale = { default = "en_US.UTF-8" } },
+    boot = { bootloader = { type = "systemd-boot", efi = true, timeout = 10 },
+             kernel = { modules = { "virtio_pci" } } },
+    storage = { devices = { disk0 = { device = "/dev/nvme0n1", type = "gpt", efi = true,
+        partitions = { { name = "boot", size = "512MB", type = "esp",
+                         filesystem = "vfat", mountpoint = "/boot" } } } } },
+    generations = { storage = "store", root = "/kod" },
+    packages = { { repo = "base", name = "htop" } },
+}
+`
+
+const alpineConfigLua = `return {
+    repos = { base = { type = "apk", mirror = "file://unused", branches = { "main" } } },
+    system = { host_name = "test", locale = { default = "en_US.UTF-8" } },
+    boot = { bootloader = { type = "grub", efi = true, timeout = 10 },
+             kernel = { modules = { "virtio_pci" } } },
+    storage = { devices = { disk0 = { device = "/dev/vda", type = "gpt", efi = true,
+        partitions = { { name = "boot", size = "512MB", type = "esp",
+                         filesystem = "vfat", mountpoint = "/boot" } } } } },
+    generations = { storage = "store", root = "/kod" },
+    packages = {},
+}
+`
+
+func writeCfg(t *testing.T, dir, name, content string) string {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestLockRecordE2E(t *testing.T) {
+	dir := t.TempDir()
+	root := t.TempDir()
+	cfg := writeCfg(t, dir, "config.lua", archConfigLua)
+
+	// fabricate the current generation the lock records FROM
+	genDir := filepath.Join(root, "kod", "generation")
+	if err := os.MkdirAll(filepath.Join(genDir, "3"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	genJSON := `{"schema_version":1,"generation":3,"distro":"arch",` +
+		`"packages":{"base":{"version":"2.4.10-1","checksum":"aaa"},` +
+		`"linux-firmware":{"version":"20261115-1","checksum":"bbb","repo":"extra","arch":"any"}}}`
+	if err := os.WriteFile(filepath.Join(genDir, "3", "generation.json"), []byte(genJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("3", filepath.Join(genDir, "current")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := cmdLock([]string{"record", "-root", root, cfg}); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+	lf, err := tryLoadLock(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lf.SourceGeneration != 3 || lf.Distro != "arch" {
+		t.Errorf("stamp: gen=%d distro=%q", lf.SourceGeneration, lf.Distro)
+	}
+	want := map[string]pkgPin{
+		"base":           {Version: "2.4.10-1", Checksum: "aaa"},
+		"linux-firmware": {Version: "20261115-1", Checksum: "bbb", Repo: "extra", Arch: "any"},
+	}
+	if !reflect.DeepEqual(lf.Packages, want) {
+		t.Errorf("packages = %#v, want %#v", lf.Packages, want)
+	}
+	seen := map[string]bool{}
+	for _, n := range lf.Requested {
+		seen[n] = true
+	}
+	if !seen["htop"] || !seen["base"] {
+		t.Errorf("requested missing config/backend names: %v", lf.Requested)
+	}
+	if lf.RecordedAt == "" {
+		t.Error("recorded_at empty")
+	}
+}
+
+func TestLockRecordRejectsNonArch(t *testing.T) {
+	dir := t.TempDir()
+	cfg := writeCfg(t, dir, "config.lua", alpineConfigLua)
+	err := cmdLock([]string{"record", "-root", t.TempDir(), cfg})
+	if err == nil || !strings.Contains(err.Error(), "arch-only for now") {
+		t.Fatalf("want arch-only gate error, got %v", err)
+	}
+}

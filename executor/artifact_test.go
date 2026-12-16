@@ -771,3 +771,104 @@ func TestFetchArtifactSymlinkSrc(t *testing.T) {
 		t.Fatalf("sha mismatch must name the resolved file, got %v", err)
 	}
 }
+
+// ---- #103 task 5: locked re-applies retire UNPINNED via their own badge ----
+
+// A re-apply whose stanza already has an own-badge pin (artifact/github) AND
+// a store entry on disk: the pin IS the resolution — no GitHub API call, no
+// UNPINNED warning, pin untouched, resolved stamped.
+func TestInstallArtifactsShortCircuit(t *testing.T) {
+	e, root := filesExec(t, "arch")
+	store := filepath.Join(root, "kod", "store")
+	entry := filepath.Join(store, "platypus", "v0.2.1")
+	if err := os.MkdirAll(entry, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sha := strings.Repeat("ab", 32)
+	if err := os.WriteFile(entry+".pin-sha", []byte(sha), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// any hit on this server proves re-resolution happened
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("short-circuit must not hit the GitHub API (%s)", r.URL.Path)
+		w.WriteHeader(500)
+	}))
+	defer srv.Close()
+	t.Setenv("KODOS_GITHUB_API", srv.URL)
+	t.Setenv("KODOS_GITHUB_BASE", srv.URL)
+	pin := pkgPin{Version: "v0.2.1", Checksum: sha, Repo: "github"}
+	e.meta.Packages = map[string]pkgPin{"platypus": pin}
+	e.resolved = map[string]string{}
+
+	oldOut := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	actErr := e.installArtifacts(map[string]any{"artifacts": []any{
+		map[string]any{"name": "platypus", "git": map[string]any{
+			"repo": "github:o/r", "asset": "platypus_Linux_x86_64.tar.gz"}},
+	}})
+	w.Close()
+	os.Stdout = oldOut
+	out, _ := io.ReadAll(r)
+
+	if actErr != nil {
+		t.Fatalf("short-circuit re-apply failed: %v", actErr)
+	}
+	if strings.Contains(string(out), "UNPINNED") {
+		t.Errorf("short-circuit must retire the UNPINNED warning, got %q", out)
+	}
+	if got := e.meta.Packages["platypus"]; got != pin {
+		t.Errorf("pin changed: %+v, want unchanged %+v", got, pin)
+	}
+	if e.resolved["platypus"] != "v0.2.1" {
+		t.Errorf("resolved: %v", e.resolved)
+	}
+}
+
+// The short-circuit needs the store entry too: pin present but bytes gone
+// falls through to stageArtifact, which re-resolves and re-warns (honest).
+func TestInstallArtifactsShortCircuitNeedsStoreEntry(t *testing.T) {
+	e, root := filesExec(t, "arch")
+	dir := t.TempDir()
+	archive := makeTarGZ(t, dir, map[string]string{"tool": "tool-bytes"})
+	archiveBytes, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := releaseSrv(t, archiveBytes)
+	defer srv.Close()
+	t.Setenv("KODOS_GITHUB_BASE", srv.URL)
+	t.Setenv("KODOS_GITHUB_API", srv.URL)
+	e.meta.Packages = map[string]pkgPin{"tool": {Version: "v0.2.1", Repo: "github"}}
+	e.resolved = map[string]string{}
+
+	oldOut := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	actErr := e.installArtifacts(map[string]any{"artifacts": []any{
+		map[string]any{"name": "tool", "git": map[string]any{
+			"repo": "github:o/r", "asset": "tool_linux.tar.gz"}},
+	}})
+	w.Close()
+	os.Stdout = oldOut
+	out, _ := io.ReadAll(r)
+
+	if actErr != nil {
+		t.Fatalf("fall-through failed: %v", actErr)
+	}
+	if !strings.Contains(string(out), "UNPINNED") {
+		t.Errorf("missing store entry must re-warn UNPINNED, got %q", out)
+	}
+	if pin := e.meta.Packages["tool"]; pin.Version != "v9.9.9" || pin.Repo != "github" {
+		t.Errorf("fall-through did not re-resolve: %+v", pin)
+	}
+	if _, err := os.Stat(filepath.Join(root, "kod", "store", "tool", "v9.9.9", "usr", "bin", "tool")); err != nil {
+		t.Errorf("store entry missing after fall-through: %v", err)
+	}
+}

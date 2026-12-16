@@ -84,6 +84,10 @@ usage: kodos <command> [flags]
         list generations and the boot default
   rollback [N] [-root DIR]
         activate a previous generation (N omitted: previous bootable one)
+  lock      record/update/unlock the reproducibility lockfile (#103)
+        record: capture the current generation's closure + requested names;
+        update: deliberate full re-resolve (prints a diff, installs nothing);
+        unlock: remove the lockfile (back to live resolve)
   user apply [-config FILE.lua] [-system FILE.lua]
         resolve the user environment from system seed plus user config, lock it
         against system repo indexes followed by user repos, fetch what is
@@ -170,6 +174,11 @@ func main() {
 		}
 	case "rollback":
 		if err := cmdRollback(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "ERROR:", err)
+			os.Exit(1)
+		}
+	case "lock":
+		if err := cmdLock(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "ERROR:", err)
 			os.Exit(1)
 		}

@@ -205,3 +205,52 @@ func TestNextGeneration(t *testing.T) {
 		t.Fatalf("gens 0,1,3+current: got %d, %v; want 4, <nil>", n, err)
 	}
 }
+
+// ---- #103: apply consumes the lockfile ----
+
+// A lock file at <root>/kod/lock.json makes apply reproduce it exactly:
+// on a non-arch backend the consume gate fires (fail closed) BEFORE any
+// index fetch or staging. dryRun keeps the pre-lock path harmless too.
+func TestApplyConsumesLockArchGate(t *testing.T) {
+	root := t.TempDir()
+	lock := &lockFile{
+		SchemaVersion: 1, Kind: "kodos-lock", Distro: "alpine",
+		RecordedAt: "2026-12-15T00:00:00Z",
+		Requested:  []string{"not-in-this-config"},
+		Packages:   map[string]pkgPin{"not-in-this-config": {Version: "1", Checksum: "x"}},
+	}
+	if err := writeLockFile(lockPathFor(root), lock); err != nil {
+		t.Fatal(err)
+	}
+	err := apply(applyOpts{config: "../example/eszkoz/system.lua",
+		root: root, dryRun: true})
+	if err == nil || !strings.Contains(err.Error(), "lock consumption is arch-only for now") {
+		t.Fatalf("want arch-only gate error, got %v", err)
+	}
+	if _, e := os.Stat(filepath.Join(root, "kod", "actions")); !os.IsNotExist(e) {
+		t.Fatalf("staging must not run after the gate: %v", e)
+	}
+}
+
+// No lock file: apply behaves exactly as before — index fetch happens and
+// fails naming the URL, never via lock code.
+func TestApplyNoLockFetchesIndexes(t *testing.T) {
+	root := t.TempDir()
+	dir := t.TempDir()
+	layer := filepath.Join(dir, "dead-mirror.lua")
+	if err := os.WriteFile(layer, []byte(
+		`return { repos = { base = { mirror = "file:///nonexistent-kodos-test-repo" } } }`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := apply(applyOpts{config: "../example/eszkoz/system.lua",
+		layers: []string{layer}, root: root, dryRun: true})
+	if err == nil || !strings.Contains(err.Error(), "fetch index") {
+		t.Fatalf("want streamIndexes fetch error, got %v", err)
+	}
+	if strings.Contains(err.Error(), "lock consumption") {
+		t.Fatalf("lock code must not run without a lock file: %v", err)
+	}
+	if _, e := os.Stat(filepath.Join(root, "kod", "actions")); !os.IsNotExist(e) {
+		t.Fatalf("staging must not run after a failed fetch: %v", e)
+	}
+}
