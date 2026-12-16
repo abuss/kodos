@@ -192,6 +192,26 @@ func statusTo(w io.Writer, chroot string) error {
 			}
 		}
 	}
+	// #103: the lockfile is part of the store report; a corrupt lock is
+	// fatal here — it must not hide behind the generation table.
+	lf, lerr := tryLoadLock(rootAbs)
+	if lerr != nil {
+		return lerr
+	}
+	switch {
+	case lf == nil:
+		fmt.Fprintf(w, "lock: none (live resolve)\n")
+	default:
+		date := lf.RecordedAt // kodos always writes RFC3339; stay safe on short strings
+		if len(date) > 10 {
+			date = date[:10]
+		}
+		if lf.SourceGeneration > 0 {
+			fmt.Fprintf(w, "lock: %s, gen %d, %d pins, %s\n", date, lf.SourceGeneration, len(lf.Packages), lf.Distro)
+		} else {
+			fmt.Fprintf(w, "lock: %s, rolled, %d pins, %s\n", date, len(lf.Packages), lf.Distro)
+		}
+	}
 	fmt.Fprintf(w, "boot default: %s\n", bootDefault(s))
 	if why != "" {
 		return fmt.Errorf("current: %s", why)
