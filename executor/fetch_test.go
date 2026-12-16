@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -220,18 +221,23 @@ func TestUnpackTarStreamReadOnlyDir(t *testing.T) {
 func TestFetchDatedRungReplay(t *testing.T) {
 	pkg := fixturePkgTzst(t)
 	sum := sha256.Sum256(pkg)
+	// exact tree-form dated path: date walked back one day, pin's repo,
+	// os/<dirArch>, full pinned filename.
+	wantPath := "/repos/2026/12/14/core/os/x86_64/hello-1.0-1-x86_64.pkg.tar.zst"
 
 	var mu sync.Mutex
-	datedHits := 0
+	var dated []string // every /repos/ request path, in order
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/repos/2026/12/14/core/") {
+		if strings.HasPrefix(r.URL.Path, "/repos/") {
 			mu.Lock()
-			datedHits++
+			dated = append(dated, r.URL.Path)
 			mu.Unlock()
+		}
+		if r.URL.Path == wantPath {
 			w.Write(pkg)
 			return
 		}
-		http.NotFound(w, r) // mirror, blob, and the newer dated path all miss
+		http.NotFound(w, r) // mirror, blob, other dates and repos all miss
 	}))
 	defer srv.Close()
 	oldBase := archArchiveBase
@@ -246,7 +252,9 @@ func TestFetchDatedRungReplay(t *testing.T) {
 		meta:       &metadata{Distro: "arch", Generation: 0, Packages: pins},
 		replayDate: "2026-12-15"}
 	e.mirror = srv.URL
-	e.branches = []string{"core"}
+	// branches list extra first; the pin's repo (core) must still lead the
+	// dated rungs.
+	e.branches = []string{"extra", "core"}
 
 	if err := e.fetchMissing(map[string]string{"hello": "1.0-1"}); err != nil {
 		t.Fatalf("dated replay failed: %v", err)
@@ -256,8 +264,15 @@ func TestFetchDatedRungReplay(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if datedHits == 0 {
-		t.Error("dated rung never served the package")
+	// exact date first, pin's repo before other branches within each date,
+	// walk-back reaching D-1 where the package is served.
+	wantOrder := []string{
+		"/repos/2026/12/15/core/os/x86_64/hello-1.0-1-x86_64.pkg.tar.zst",
+		"/repos/2026/12/15/extra/os/x86_64/hello-1.0-1-x86_64.pkg.tar.zst",
+		"/repos/2026/12/14/core/os/x86_64/hello-1.0-1-x86_64.pkg.tar.zst",
+	}
+	if !reflect.DeepEqual(dated, wantOrder) {
+		t.Errorf("dated requests = %v, want %v", dated, wantOrder)
 	}
 }
 

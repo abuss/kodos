@@ -941,7 +941,7 @@ func (e *executor) fetchUnpackArch(name, version string) error {
 	// before it, pin's repo first. Inert without a loaded lock.
 	if e.replayDate != "" {
 		for _, d := range alaDateWalk(e.replayDate) {
-			prefix := archArchiveBase + "/repos/" + strings.ReplaceAll(d, "-", "/")
+			prefix := strings.TrimRight(archArchiveBase, "/") + "/repos/" + strings.ReplaceAll(d, "-", "/")
 			for _, r := range repos {
 				urls = append(urls, archPkgURL(prefix, r, e.arch, name, version, pin.Arch))
 			}

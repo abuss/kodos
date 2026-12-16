@@ -353,3 +353,39 @@ func TestReplayDateForRoot(t *testing.T) {
 		t.Fatal("malformed lock must error, not stay inert")
 	}
 }
+
+// TestCmdExecLockGate: the cmdExec funnel (apply AND rollback go through
+// it) reads the lock under the target root — a malformed lock fails closed
+// before any action runs, same policy as apply/status. An empty action
+// stream keeps this hermetic (no apk, no network).
+func TestCmdExecLockGate(t *testing.T) {
+	dir := t.TempDir()
+	root := t.TempDir()
+	actionsPath := filepath.Join(dir, "actions.json")
+	metaPath := filepath.Join(dir, "generation.json")
+	if err := os.WriteFile(actionsPath,
+		[]byte(`{"schema_version":1,"distro":"arch","actions":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(metaPath,
+		[]byte(`{"schema_version":1,"generation":1,"distro":"arch"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-actions", actionsPath, "-metadata", metaPath, "-root", root}
+
+	if err := cmdExec(args); err != nil { // no lock: inert, exec runs clean
+		t.Fatalf("unlocked exec: %v", err)
+	}
+	if err := writeLockFile(lockPathFor(root), seedLock(t)); err != nil { // valid lock: clean
+		t.Fatal(err)
+	}
+	if err := cmdExec(args); err != nil {
+		t.Fatalf("seeded-lock exec: %v", err)
+	}
+	if err := os.WriteFile(lockPathFor(root), []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmdExec(args); err == nil || !strings.Contains(err.Error(), "lock.json") { // malformed: fail closed
+		t.Fatalf("malformed lock must fail exec closed naming the lock, got %v", err)
+	}
+}
