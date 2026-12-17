@@ -602,4 +602,25 @@ return { repositories = { github = { url = "file:///x" } } }
 ]])
 assert(hasResv("$.repositories.github"), "repo named github must be rejected")
 
+-- deb repo: suite is required (fail-closed at validation, not at fetch
+-- time); components is an optional strlist either way
+has = scratch_layer("_scratch_deb1.lua", [[
+return { repos = { base = { type = "deb", mirror = "http://deb.example.invalid/debian" } } }
+]])
+assert(has("$.repos.base.suite"), "deb config without suite not caught")
+
+has = scratch_layer("_scratch_deb2.lua", [[
+return { repos = { base = { type = "deb", mirror = "http://deb.example.invalid/debian",
+    suite = "trixie" } } }
+]])
+local okd, whyd = has("NO-SUBSTR")
+assert(okd == false, "deb config with suite must pass, got: " .. tostring(whyd))
+
+has = scratch_layer("_scratch_deb3.lua", [[
+return { repos = { base = { type = "deb", mirror = "http://deb.example.invalid/debian",
+    suite = "trixie", components = { "main" } } } }
+]])
+local okd3, whyd3 = has("NO-SUBSTR")
+assert(okd3 == false, "deb config with components must pass, got: " .. tostring(whyd3))
+
 print("PASS: schema validation (clean configs + AUR validation test)")

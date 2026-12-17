@@ -9,6 +9,10 @@ local M = {}
 
 M.name = "deb"
 
+-- components streamed when repos.base.components is unset (generate.lua
+-- applies the default; the index streamer does NOT re-default)
+M.default_components = { "main", "contrib", "non-free", "non-free-firmware" }
+
 -- Debian has no "base" meta; the bootstrap set is composed here.
 M.base_packages = { "apt", "systemd", "tzdata" }
 -- Kernel variants: trixie's default series (6.12) already IS the LTS

@@ -153,6 +153,8 @@ local configure_repos_act = {
     type = conf.repos.base.type,
     mirror = conf.repos.base.mirror,
     branches = conf.repos.base.branches or backend.repo_branches,
+    suite = conf.repos.base.suite,
+    components = conf.repos.base.components or backend.default_components,
 }
 if conf.repositories then
     local rnames = {}

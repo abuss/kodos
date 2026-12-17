@@ -155,6 +155,8 @@ M.schema = {
                 type = { enum = { "apk", "arch", "deb" } },
                 mirror = "string",
                 branches = { optional = strlist },
+                suite = { optional = "string" },
+                components = { optional = strlist },
             } },
             flatpak = { optional = { record = {
                 type = { enum = { "flatpak" } },
@@ -459,6 +461,12 @@ end
 function M.validate(conf)
     local errs = {}
     check(conf, M.schema, "$", errs)
+    -- deb: suite is required (fail-closed at validation, not at fetch time);
+    -- components stay optional — generate.lua defaults them from the backend
+    if conf.repos and conf.repos.base and conf.repos.base.type == "deb"
+        and not conf.repos.base.suite then
+        errs[#errs + 1] = "$.repos.base.suite: required when repos.base.type is \"deb\""
+    end
     -- cross-field rules the shape checker cannot express
     -- #94: connections converge to NM keyfiles nobody reads unless the
     -- service is the backend's networkmanager and actually enabled; catch

@@ -914,4 +914,62 @@ assert(netout:find('192.168.50.2 nas.local nas\\n', 1, true),
 assert(pos(netout, 'PRETTY_NAME=') > 0 and pos(netout, 'kodos-test') > 0,
        "os-release override must be written when declared")
 
+-- ====== deb backend: configure_repos carries suite + components ======
+local f_deb = assert(io.open("_scratch_deb.lua", "w"))
+f_deb:write([[
+return {
+    repos = { base = { type = "deb", mirror = "http://deb.example.invalid/debian",
+                       suite = "trixie" } },
+    boot = { bootloader = { type = "grub", efi = true, timeout = 5 } },
+    system = { host_name = "debt", timezone = "UTC",
+               locale = { default = "C.UTF-8" } },
+    generations = { storage = "store", root = "/kod", keep = 5 },
+    storage = { devices = { disk0 = { device = "/dev/nbd0", type = "gpt", efi = true,
+        partitions = {
+            { name = "boot", size = "512MB", type = "esp", filesystem = "vfat",
+              mountpoint = "/boot", check = false },
+            { name = "root", size = "100%", type = "linux", filesystem = "ext4",
+              mountpoint = "/" } } } } },
+    packages = { { repo = "base", name = "git" } },
+}
+]])
+f_deb:close()
+local deb_ir = run("_scratch_deb.lua")
+assert(pos(deb_ir, '"distro": "deb"'), "deb config must select the deb backend")
+assert(pos(deb_ir, '"suite": "trixie"'), "deb configure_repos must carry suite")
+-- components unset -> the backend's default_components
+assert(pos(deb_ir, '"contrib"') and pos(deb_ir, '"non-free-firmware"'),
+       "deb configure_repos must carry the backend default components")
+os.remove("_scratch_deb.lua")
+
+-- explicit components override the backend default
+local f_deb2 = assert(io.open("_scratch_deb2.lua", "w"))
+f_deb2:write([[
+return {
+    repos = { base = { type = "deb", mirror = "http://deb.example.invalid/debian",
+                       suite = "bookworm", components = { "main", "contrib" } } },
+    boot = { bootloader = { type = "grub", efi = true, timeout = 5 } },
+    system = { host_name = "debt2", timezone = "UTC",
+               locale = { default = "C.UTF-8" } },
+    generations = { storage = "store", root = "/kod", keep = 5 },
+    storage = { devices = { disk0 = { device = "/dev/nbd0", type = "gpt", efi = true,
+        partitions = {
+            { name = "boot", size = "512MB", type = "esp", filesystem = "vfat",
+              mountpoint = "/boot", check = false },
+            { name = "root", size = "100%", type = "linux", filesystem = "ext4",
+              mountpoint = "/" } } } } },
+    packages = { { repo = "base", name = "git" } },
+}
+]])
+f_deb2:close()
+local deb2_ir = run("_scratch_deb2.lua")
+assert(pos(deb2_ir, '"suite": "bookworm"'), "suite passes through")
+assert(pos(deb2_ir, '"contrib"') and not deb2_ir:find('"non-free-firmware"', 1, true),
+       "explicit components must replace the backend default")
+os.remove("_scratch_deb2.lua")
+
+-- apk config: no suite field may leak into configure_repos
+assert(not base:find('"suite"', 1, true),
+       "apk configure_repos must NOT carry suite")
+
 print("PASS: IR stream (layered config, ordered, deterministic, strict)")
