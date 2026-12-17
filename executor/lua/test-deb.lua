@@ -1,0 +1,189 @@
+-- test-deb.lua — debindex.lua (deb backend): dpkg version comparison,
+-- Packages stanza parse, dependency-clause parse, closure resolution.
+-- Hermetic: synthetic fixtures inline (no real-index dependency, unlike
+-- test-lock.lua). Run: KODOS_INPROCESS=1 ../kodos-exec lua test-deb.lua
+
+local debindex = require("debindex")
+
+-- ====== 1. dpkg version comparison ======
+-- Algorithm = dpkg version.c order() semantics (Debian policy §5.6.12):
+-- '~' sorts below everything including end-of-string; end-of-string sorts
+-- below everything except '~'; digit runs compare numerically (leading
+-- zeros ignored); other characters compare by codepoint. Epoch splits
+-- first, then upstream and revision are compared separately.
+local vcases = {
+    { "1.0~rc1", "1.0", -1 },        -- '~' below end-of-string
+    { "1.0", "1.0~rc1", 1 },         -- mirror
+    { "1.0~alpha", "1.0~beta", -1 }, -- letters by codepoint
+    { "1.0", "1.0a", -1 },           -- letter above end-of-string
+    { "1.0~rc2", "1.0~rc11", -1 },   -- digit runs numeric
+    { "1.0~rc11", "1.0~rc2", 1 },
+    { "2:1.0", "1:99", 1 },          -- epoch dominates
+    { "0:1.0", "1.0", 0 },           -- explicit epoch 0 == implicit
+    { "1:2.39", "1:2.39-1", -1 },    -- empty revision below "1"
+    { "1.0-1", "1.0-2", -1 },
+    { "1.0", "1.0", 0 },
+    { "1.01", "1.1", 0 },            -- leading zeros ignored in digit runs
+}
+for _, c in ipairs(vcases) do
+    local got = debindex.compare(c[1], c[2])
+    assert(got == c[3], c[1] .. " vs " .. c[2] .. ": want " .. c[3] .. ", got " .. got)
+end
+
+-- ====== 2. stanza + dependency-clause parse ======
+local STANZA = [[
+Package: app
+Version: 1.0
+Filename: pool/main/a/app/app_1.0_amd64.deb
+SHA256: abc123
+Depends: libc6 (>= 2.31), libgcc-s1 (>= 4.2) | libgcc1
+Pre-Depends: perl:any
+Provides: virtpkg (= 2.0), plainvirt
+Conflicts: badpkg
+Breaks: oldpkg (<< 3)
+Description: synthetic test package
+]]
+
+local idx = debindex.parse(STANZA)
+local rec = idx.app
+assert(rec, "parse: app stanza present")
+assert(rec.name == "app", "parse: rec carries its name")
+assert(rec.version == "1.0", "parse: version")
+assert(rec.checksum == "abc123", "parse: SHA256 -> checksum")
+assert(rec.filename == "pool/main/a/app/app_1.0_amd64.deb", "parse: filename")
+
+-- depends: AND of OR-groups. "a (>= 1), b | c" => [ {a>=1} ], [ {b}, {c} ]
+assert(#rec.depends == 2, "depends: two AND groups")
+assert(#rec.depends[1] == 1 and rec.depends[1][1].name == "libc6", "group 1")
+assert(#rec.depends[1][1].ops == 1
+    and rec.depends[1][1].ops[1].op == ">="
+    and rec.depends[1][1].ops[1].ver == "2.31", "libc6 constraint")
+assert(#rec.depends[2] == 2, "group 2 has two alternatives")
+assert(rec.depends[2][1].name == "libgcc-s1"
+    and rec.depends[2][1].ops[1].op == ">="
+    and rec.depends[2][1].ops[1].ver == "4.2", "first alternative")
+assert(rec.depends[2][2].name == "libgcc1"
+    and #rec.depends[2][2].ops == 0, "second alternative, unversioned")
+
+-- arch qualifier stripped from the name
+assert(#rec.pre_depends == 1 and rec.pre_depends[1][1].name == "perl",
+    "pre-depends: :any qualifier stripped")
+
+-- provides: bare or versioned, same clause shape
+local function find_provides(r, n)
+    for _, g in ipairs(r.provides) do
+        for _, alt in ipairs(g) do
+            if alt.name == n then return alt end
+        end
+    end
+end
+assert(find_provides(rec, "virtpkg").ops[1].op == "="
+    and find_provides(rec, "virtpkg").ops[1].ver == "2.0", "versioned provides")
+assert(#find_provides(rec, "plainvirt").ops == 0, "bare provides")
+
+-- tilde survives inside a version constraint
+local tidx = debindex.parse(
+    "Package: t\nVersion: 1\nFilename: pool/t/t_1_amd64.deb\nSHA256: d\n"
+    .. "Depends: init-system-helpers (>= 1.54~)\n")
+local talt = tidx.t.depends[1][1]
+assert(talt.name == "init-system-helpers" and talt.ops[1].ver == "1.54~",
+    "tilde inside constraint")
+
+-- ====== 3. format detection ======
+assert(debindex.is_deb_packages(STANZA), "detect: 'Package: ' on line 1")
+assert(debindex.is_deb_packages("Origin: X\n\nPackage: x\nFilename: y\n"),
+    "detect: header lines before first stanza")
+assert(not debindex.is_deb_packages("P:foo\nV:1.0\nF:foo.apk\n"),
+    "detect: apk index text is not deb")
+assert(not debindex.is_deb_packages("%NAME%:foo\n%VERSION%:1.0\n"),
+    "detect: alpm desc text is not deb")
+
+-- ====== 4. closure ======
+local function stanza(name, ver, fn, sha, extra)
+    local s = "Package: " .. name .. "\nVersion: " .. ver
+        .. "\nFilename: " .. fn .. "\nSHA256: " .. sha
+    if extra then s = s .. "\n" .. extra end
+    return s .. "\n\n"
+end
+
+local CT = ""
+    .. stanza("ktest-base", "1.0", "pool/main/k/ktest-base/ktest-base_1.0_amd64.deb",
+        "sha-base", "Depends: ktest-dep (>= 0.5)")
+    .. stanza("ktest-dep", "0.5", "pool/main/k/ktest-dep/ktest-dep_0.5_amd64.deb", "sha-dep")
+    .. stanza("provider", "2.0", "pool/main/p/provider/provider_2.0_amd64.deb",
+        "sha-provider", "Provides: virtpkg (= 2.0)")
+    .. stanza("altapp", "1.0", "pool/main/a/altapp/altapp_1.0_amd64.deb",
+        "sha-altapp", "Depends: bbb | aaa")
+    .. stanza("aaa", "1.0", "pool/main/a/aaa/aaa_1.0_amd64.deb", "sha-aaa")
+    .. stanza("bbb", "1.0", "pool/main/b/bbb/bbb_1.0_amd64.deb", "sha-bbb")
+    .. stanza("vapp", "1.0", "pool/main/v/vapp/vapp_1.0_amd64.deb",
+        "sha-vapp", "Depends: virtpkg (>= 1.9)")
+    .. stanza("bareprov", "1.0", "pool/main/b/bareprov/bareprov_1.0_amd64.deb",
+        "sha-bareprov", "Provides: barevirt")
+    .. stanza("vapp2", "1.0", "pool/main/v/vapp2/vapp2_1.0_amd64.deb",
+        "sha-vapp2", "Depends: barevirt (>= 1)")
+    .. stanza("failapp", "1.0", "pool/main/f/failapp/failapp_1.0_amd64.deb",
+        "sha-failapp", "Depends: ktest-dep (>= 9.9)")
+    .. stanza("confapp", "1.0", "pool/main/c/confapp/confapp_1.0_amd64.deb",
+        "sha-confapp", "Conflicts: ktest-dep")
+    .. stanza("breakapp", "1.0", "pool/main/b/breakapp/breakapp_1.0_amd64.deb",
+        "sha-breakapp", "Breaks: ktest-dep")
+    .. stanza("foo", "1.0", "pool/main/f/foo/foo_1.0_amd64.deb", "sha-foo")
+    .. stanza("foov", "1.0", "pool/main/f/foov/foov_1.0_amd64.deb",
+        "sha-foov", "Provides: foo (= 2.0)")
+    .. stanza("realapp", "1.0", "pool/main/r/realapp/realapp_1.0_amd64.deb",
+        "sha-realapp", "Depends: foo")
+
+local cidx = debindex.parse(CT)
+
+-- 4.1 real request: lock carries the index's version/checksum/filename;
+--     the closure pulls the Depends edge
+local locked = debindex.closure({ "ktest-base" }, cidx)
+assert(locked["ktest-base"], "real request locked")
+assert(locked["ktest-base"].version == "1.0"
+    and locked["ktest-base"].checksum == "sha-base"
+    and locked["ktest-base"].filename == "pool/main/k/ktest-base/ktest-base_1.0_amd64.deb",
+    "locked entry carries index fields")
+assert(locked["ktest-dep"], "closure pulled Depends")
+
+-- 4.2 virtual request resolves to the providing real package
+local locked2 = debindex.closure({ "virtpkg" }, cidx)
+assert(locked2["provider"], "virtual request -> provider")
+assert(locked2["virtpkg"] == nil, "virtual name is not a lock key")
+
+-- 4.3 versioned dep on a virtual name: satisfied by versioned provides
+assert(debindex.closure({ "vapp" }, cidx)["provider"],
+    "versioned virtual dep satisfied by provides (= 2.0) >= 1.9")
+
+-- 4.4 versioned dep on a BARE provides cannot be satisfied -> loud error
+local ok4, err4 = pcall(debindex.closure, { "vapp2" }, cidx)
+assert(not ok4 and tostring(err4):find("barevirt", 1, true),
+    "bare provides cannot satisfy versioned dep: " .. tostring(err4))
+
+-- 4.5 alternatives pick the sorted-first satisfiable candidate
+local locked5 = debindex.closure({ "altapp" }, cidx)
+assert(locked5["aaa"] and not locked5["bbb"], "alternatives pick sorted-first")
+
+-- 4.6 versioned dep on a real package fails -> error names the dep
+local ok6, err6 = pcall(debindex.closure, { "failapp" }, cidx)
+assert(not ok6 and tostring(err6):find("ktest-dep", 1, true),
+    "unsatisfied versioned dep: " .. tostring(err6))
+
+-- 4.7 requested name absent from index and provides -> error names it
+local ok7, err7 = pcall(debindex.closure, { "nosuchpkg" }, cidx)
+assert(not ok7 and tostring(err7):find("nosuchpkg", 1, true),
+    "missing request: " .. tostring(err7))
+
+-- 4.8 Conflicts/Breaks pair -> error names both
+local ok8, err8 = pcall(debindex.closure, { "confapp", "ktest-dep" }, cidx)
+assert(not ok8 and tostring(err8):find("confapp", 1, true)
+    and tostring(err8):find("ktest-dep", 1, true), "conflict: " .. tostring(err8))
+local ok9, err9 = pcall(debindex.closure, { "breakapp", "ktest-dep" }, cidx)
+assert(not ok9 and tostring(err9):find("breakapp", 1, true)
+    and tostring(err9):find("ktest-dep", 1, true), "breaks: " .. tostring(err9))
+
+-- 4.9 real package beats a provides of the same name
+local locked10 = debindex.closure({ "realapp" }, cidx)
+assert(locked10["foo"] and not locked10["foov"], "real beats provides")
+
+print("test-deb: ok")
