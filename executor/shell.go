@@ -234,7 +234,7 @@ func cmdShell(args []string) error {
 	if err := json.Unmarshal([]byte(genOut), &af); err != nil {
 		return fmt.Errorf("parse generate output: %w", err)
 	}
-	mirror, branches, repoType, localRepos, err := reposFromStream(af)
+	rs, err := reposFromStream(af)
 	if err != nil {
 		return err
 	}
@@ -267,7 +267,7 @@ func cmdShell(args []string) error {
 			return err
 		}
 		defer os.RemoveAll(tmp)
-		indexes, err := streamIndexes(mirror, branches, repoType, localRepos, tmp)
+		indexes, err := streamIndexes(rs, tmp)
 		if err != nil {
 			return err
 		}
@@ -281,7 +281,7 @@ func cmdShell(args []string) error {
 			os.Setenv("KODOS_APK", apkAbs)
 			defer os.Unsetenv("KODOS_APK")
 		}
-		locked, err := lockWants(confDir, indexes, layer, repoType)
+		locked, err := lockWants(confDir, indexes, layer, rs.repoType)
 		if err != nil {
 			return err
 		}
@@ -322,10 +322,10 @@ func cmdShell(args []string) error {
 		s:        &system{chroot: rootAbs, storeDir: storePath},
 		meta:     &metadata{SchemaVersion: 1, Distro: af.Distro, Packages: pins},
 		arch:     "x86_64",
-		mirror:   mirror,
-		branches: branches,
+		mirror:   rs.mirror,
+		branches: rs.branches,
 	}
-	for _, lr := range localRepos {
+	for _, lr := range rs.localRepos {
 		e.localRepos = append(e.localRepos,
 			struct{ name, url, hostSrc string }{lr.name, lr.url, lr.src})
 	}

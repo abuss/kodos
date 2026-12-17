@@ -306,7 +306,7 @@ func lockUpdate(args []string) error {
 	if err := json.Unmarshal([]byte(actionsOut), &af); err != nil {
 		return fmt.Errorf("lock update: parse generate output: %w", err)
 	}
-	mirror, branches, repoType, localRepos, err := reposFromStream(af)
+	rs, err := reposFromStream(af)
 	if err != nil {
 		return fmt.Errorf("lock update: %w", err)
 	}
@@ -315,7 +315,7 @@ func lockUpdate(args []string) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	indexes, err := streamIndexes(mirror, branches, repoType, localRepos, tmp)
+	indexes, err := streamIndexes(rs, tmp)
 	if err != nil {
 		return err
 	}

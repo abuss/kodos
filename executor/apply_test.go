@@ -175,7 +175,11 @@ func TestChooseIndexFetch(t *testing.T) {
 		t.Fatalf("arch with local repo: got %q, %v", got, err)
 	}
 
-	for _, repoType := range []string{"", "deb"} {
+	if got, err := chooseIndexFetch("deb", nil); err != nil || got != "deb" {
+		t.Fatalf("deb: got %q, %v", got, err)
+	}
+
+	for _, repoType := range []string{""} {
 		_, err := chooseIndexFetch(repoType, nil)
 		if err == nil || !strings.Contains(err.Error(), "unsupported repo type") {
 			t.Fatalf("repo type %q: error %v", repoType, err)
