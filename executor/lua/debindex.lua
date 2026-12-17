@@ -38,41 +38,49 @@ local function split_version(v)
     return epoch, rest, revision
 end
 
-local function digit_run(s, i)
-    -- digit sequence from i; returns (zero-stripped run, next index)
-    local j = i
-    while j <= #s and s:sub(j, j) >= "0" and s:sub(j, j) <= "9" do
-        j = j + 1
-    end
-    return (s:sub(i, j - 1):gsub("^0+", "")), j
+local function is_dig(c) return c >= "0" and c <= "9" end
+
+local function order(c)
+    -- dpkg 1.23.7 lib/dpkg/version.c order(): digits the 0 sentinel,
+    -- letters by ASCII, '~' -1, everything else code+256 — so all letters
+    -- sort earlier than all non-letters. End-of-string is 0.
+    if is_dig(c) then return 0 end
+    if (c >= "A" and c <= "Z") or (c >= "a" and c <= "z") then return c:byte() end
+    if c == "~" then return -1 end
+    if c ~= "" then return c:byte() + 256 end
+    return 0
 end
 
 local function compare_part(a, b)
-    -- '~' below everything incl. end-of-string; end-of-string below
-    -- everything except '~'; digit runs numeric; other chars by codepoint.
+    -- dpkg 1.23.7 lib/dpkg/version.c verrevcmp, ported verbatim: repeat
+    -- { non-digit prefixes compared via order(); then leading zeros
+    -- skipped and digit runs compared numerically } until a difference or
+    -- both exhausted. Digit-vs-end-of-string resolves only through the
+    -- zero-skip (an all-zero run equals exhaustion); a nonzero run makes
+    -- the side holding digits greater.
     local i, j = 1, 1
-    while true do
-        local ca, cb = a:sub(i, i), b:sub(j, j)
-        if ca == "" and cb == "" then return 0 end
-        if ca == "~" then
-            if cb == "~" then i, j = i + 1, j + 1 else return -1 end
-        elseif cb == "~" then
-            return 1
-        elseif ca == "" then
-            return -1
-        elseif cb == "" then
-            return 1
-        elseif ca >= "0" and ca <= "9" and cb >= "0" and cb <= "9" then
-            local ra, na = digit_run(a, i)
-            local rb, nb = digit_run(b, j)
-            if #ra ~= #rb then return (#ra < #rb) and -1 or 1 end
-            if ra ~= rb then return (ra < rb) and -1 or 1 end
-            i, j = na, nb
-        else
-            if ca ~= cb then return (ca < cb) and -1 or 1 end
+    local function at(s, k) return k <= #s and s:sub(k, k) or "" end
+    while at(a, i) ~= "" or at(b, j) ~= "" do
+        while (at(a, i) ~= "" and not is_dig(at(a, i)))
+            or (at(b, j) ~= "" and not is_dig(at(b, j))) do
+            local oa, ob = order(at(a, i)), order(at(b, j))
+            if oa ~= ob then return (oa < ob) and -1 or 1 end
             i, j = i + 1, j + 1
         end
+        while at(a, i) == "0" do i = i + 1 end
+        while at(b, j) == "0" do j = j + 1 end
+        local first_diff = 0
+        while is_dig(at(a, i)) and is_dig(at(b, j)) do
+            if first_diff == 0 then
+                first_diff = at(a, i):byte() - at(b, j):byte()
+            end
+            i, j = i + 1, j + 1
+        end
+        if is_dig(at(a, i)) then return 1 end
+        if is_dig(at(b, j)) then return -1 end
+        if first_diff ~= 0 then return (first_diff < 0) and -1 or 1 end
     end
+    return 0
 end
 
 function M.compare(v1, v2)
@@ -279,7 +287,12 @@ function M.closure(requests, index)
                     end
                     for _, group in ipairs(rec[field]) do
                         for _, alt in ipairs(group) do
-                            if alt.name ~= name and locked[alt.name] then
+                            -- version constraints apply: rec's "Breaks:
+                            -- X (<< 2)" only conflicts when the LOCKED X
+                            -- version matches (dpkg checks both directions;
+                            -- the forward arm above uses rec.version)
+                            if alt.name ~= name and locked[alt.name]
+                                and ops_ok(alt.ops, locked[alt.name].version) then
                                 error(name .. " conflicts with " .. alt.name, 0)
                             end
                         end

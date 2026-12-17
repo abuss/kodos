@@ -6,11 +6,14 @@
 local debindex = require("debindex")
 
 -- ====== 1. dpkg version comparison ======
--- Algorithm = dpkg version.c order() semantics (Debian policy §5.6.12):
--- '~' sorts below everything including end-of-string; end-of-string sorts
--- below everything except '~'; digit runs compare numerically (leading
--- zeros ignored); other characters compare by codepoint. Epoch splits
--- first, then upstream and revision are compared separately.
+-- Algorithm = dpkg version.c order() semantics (Debian policy §5.6.12,
+-- verified against dpkg 1.23.7 lib/dpkg/version.c): '~' sorts below
+-- everything including end-of-string; end-of-string sorts below everything
+-- except '~'; digit runs compare numerically (leading zeros ignored);
+-- letters sort by ASCII and BEFORE all non-letters — order() gives other
+-- characters code+256 (digits the 0 sentinel when met outside a digit
+-- run). Epoch splits first, then upstream and revision are compared
+-- separately.
 local vcases = {
     { "1.0~rc1", "1.0", -1 },        -- '~' below end-of-string
     { "1.0", "1.0~rc1", 1 },         -- mirror
@@ -24,6 +27,13 @@ local vcases = {
     { "1.0-1", "1.0-2", -1 },
     { "1.0", "1.0", 0 },
     { "1.01", "1.1", 0 },            -- leading zeros ignored in digit runs
+    -- order() classes the codepoint comparison got backwards:
+    { "1.0a", "1.0+1", -1 },         -- letters sort before ALL non-letters
+    { "1.0", "1.0+1", -1 },          -- '+' suffix newer than end-of-string
+    { "x.a", "x.+", -1 },            -- letter below punctuation (code+256)
+    { "1.2", "1.+", -1 },            -- digit sentinel below punctuation
+    { "a1", "ab", -1 },              -- digit sentinel below letters
+    { "0+git.20220712-55bad92-1", "0+git2016.11.26-3", 1 }, -- fuzz pair
 }
 for _, c in ipairs(vcases) do
     local got = debindex.compare(c[1], c[2])
@@ -128,6 +138,12 @@ local CT = ""
         "sha-confapp", "Conflicts: ktest-dep")
     .. stanza("breakapp", "1.0", "pool/main/b/breakapp/breakapp_1.0_amd64.deb",
         "sha-breakapp", "Breaks: ktest-dep")
+    -- versioned Breaks, both outcomes (real shape: trixie libapt-pkg7.0
+    -- Breaks: apt (<< 1.6~) — apt 3.0.4 satisfies none of it, no conflict)
+    .. stanza("breakver", "1.0", "pool/main/b/breakver/breakver_1.0_amd64.deb",
+        "sha-breakver", "Breaks: ktest-dep (<< 0.1)")
+    .. stanza("breaksat", "1.0", "pool/main/b/breaksat/breaksat_1.0_amd64.deb",
+        "sha-breaksat", "Breaks: ktest-dep (>> 0.1)")
     .. stanza("foo", "1.0", "pool/main/f/foo/foo_1.0_amd64.deb", "sha-foo")
     .. stanza("foov", "1.0", "pool/main/f/foov/foov_1.0_amd64.deb",
         "sha-foov", "Provides: foo (= 2.0)")
@@ -181,6 +197,23 @@ assert(not ok8 and tostring(err8):find("confapp", 1, true)
 local ok9, err9 = pcall(debindex.closure, { "breakapp", "ktest-dep" }, cidx)
 assert(not ok9 and tostring(err9):find("breakapp", 1, true)
     and tostring(err9):find("ktest-dep", 1, true), "breaks: " .. tostring(err9))
+
+-- 4.8b versioned Breaks: the constraint is judged against the ALREADY-
+-- LOCKED package's version (the reverse direction). breakver breaks
+-- ktest-dep (<< 0.1); ktest-dep 0.5 satisfies none of it -> co-installable
+-- in both lock orders (real shape: trixie libapt-pkg7.0 Breaks: apt << 1.6~
+-- vs apt 3.0.4). breaksat breaks ktest-dep (>> 0.1); 0.5 satisfies -> loud
+-- error in both orders.
+local ok8b, err8b = pcall(debindex.closure, { "ktest-dep", "breakver" }, cidx)
+assert(ok8b, "unsatisfied versioned break must not error: " .. tostring(err8b))
+assert(debindex.closure({ "breakver", "ktest-dep" }, cidx)["breakver"],
+    "unsatisfied versioned break, mirror order")
+local ok8c, err8c = pcall(debindex.closure, { "ktest-dep", "breaksat" }, cidx)
+assert(not ok8c and tostring(err8c):find("breaksat", 1, true)
+    and tostring(err8c):find("ktest-dep", 1, true),
+    "satisfied versioned break must error: " .. tostring(err8c))
+assert(not pcall(debindex.closure, { "breaksat", "ktest-dep" }, cidx),
+    "satisfied versioned break, mirror order")
 
 -- 4.9 real package beats a provides of the same name
 local locked10 = debindex.closure({ "realapp" }, cidx)
