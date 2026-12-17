@@ -44,6 +44,8 @@ type executor struct {
 	arch       string
 	mirror     string // captured from configure_repos (#6 always precedes #8)
 	branches   []string
+	suite      string                                // deb: configure_repos suite (generate.lua emits)
+	components []string                              // deb: configure_repos components
 	localRepos []struct{ name, url, hostSrc string } // file:// repos from configure_repos
 	replayDate string                                // #103 PR 2: lock's archive date (YYYY-MM-DD); empty = dated ALA rungs inert
 
@@ -57,7 +59,7 @@ type executor struct {
 	declaredRunlevels map[string]bool // "runlevel/unit" this stream's enable_service set
 	hookRunlevels     map[string]bool // "runlevel/unit" package hooks enabled this run
 
-	needLocaleGen bool // arch: configure_locale armed locale-gen for activation
+	needLocaleGen bool // arch/deb: configure_locale armed locale-gen for activation
 
 	metadataFileBytes []byte // raw -metadata file for config_hash if provided
 	actionsFileBytes  []byte // raw actions file for config_hash fallback
@@ -441,7 +443,8 @@ func (e *executor) run(act map[string]any) error {
 		// Review Focus 2: locale-gen needs the LIVE activated /etc — it can
 		// only run after the flip. ponytail: full file regen per activation
 		// (locale-gen is idempotent); add a per-locale check if it gets slow.
-		if e.meta.Distro == "arch" && e.needLocaleGen {
+		// needLocaleGen is only armed by configure_locale's arch/deb branch.
+		if e.needLocaleGen {
 			if err := e.chrootSh(e.s.chroot, "locale-gen"); err != nil {
 				return fmt.Errorf("activate_generation: locale-gen: %w", err)
 			}
@@ -552,6 +555,14 @@ func renderPacmanConf(branches []string) string {
 	return b.String()
 }
 
+// renderSourcesList: deb's sources.list — one deb line, suite and
+// space-joined components. Debuggability only: kodos resolves from the
+// index snapshot it fetched itself; apt never runs on the target (no
+// deb-src — YAGNI).
+func renderSourcesList(mirror, suite string, components []string) string {
+	return fmt.Sprintf("deb %s %s %s\n", mirror, suite, strings.Join(components, " "))
+}
+
 func (e *executor) configureRepos(act map[string]any) error {
 	e.mirror, _ = act["mirror"].(string)
 	e.branches = strList(act, "branches")
@@ -567,6 +578,12 @@ func (e *executor) configureRepos(act map[string]any) error {
 		}
 		hostSrc, _ := m["src"].(string)
 		e.localRepos = append(e.localRepos, struct{ name, url, hostSrc string }{name, url, hostSrc})
+	}
+	if e.meta != nil && e.meta.Distro == "deb" {
+		e.suite = field(act, "suite")
+		e.components = strList(act, "components")
+		return e.writeFileTo("/etc/apt/sources.list",
+			renderSourcesList(e.mirror, e.suite, e.components), 0o644)
 	}
 	if e.meta != nil && e.meta.Distro == "arch" {
 		// arch: one mirror pattern covers every repo; sections only list names

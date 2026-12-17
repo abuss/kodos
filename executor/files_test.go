@@ -124,3 +124,51 @@ func TestEtcConflictNames(t *testing.T) {
 		}
 	}
 }
+
+// deb gate extensions (Task 6 verdicts): locale/keyboard/timezone/modules
+// use the same systemd/glibc mechanisms arch uses.
+func TestConfigureLocaleDeb(t *testing.T) {
+	e, root := filesExec(t, "deb")
+	if err := e.configureLocale(map[string]any{"default": "en_US.UTF-8"}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "etc/locale.gen")); err != nil ||
+		!strings.Contains(string(b), "en_US.UTF-8 UTF-8") {
+		t.Errorf("deb etc/locale.gen: %v %q", err, b)
+	}
+	if !e.needLocaleGen {
+		t.Error("deb must arm locale-gen for activation")
+	}
+}
+
+func TestConfigureKeyboardDeb(t *testing.T) {
+	e, root := filesExec(t, "deb")
+	if err := e.configureKeyboard(map[string]any{"layout": "us"}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "etc/vconsole.conf")); err != nil ||
+		string(b) != "KEYMAP=us\n" {
+		t.Errorf("deb vconsole.conf: %v %q", err, b)
+	}
+}
+
+func TestConfigureTimezoneDeb(t *testing.T) {
+	e, root := filesExec(t, "deb")
+	if err := e.configureTimezone(map[string]any{"timezone": "UTC"}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "etc/timezone")); err != nil || string(b) != "UTC\n" {
+		t.Errorf("deb /etc/timezone: %v %q", err, b)
+	}
+}
+
+func TestLoadKernelModulesDeb(t *testing.T) {
+	e, root := filesExec(t, "deb")
+	if err := e.loadKernelModules(map[string]any{"modules": []any{"virtio_pci"}}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "etc/modules-load.d/kodos.conf")); err != nil ||
+		string(b) != "virtio_pci\n" {
+		t.Errorf("deb modules-load.d: %v %q", err, b)
+	}
+}

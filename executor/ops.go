@@ -298,17 +298,17 @@ func specsFromAction(act map[string]any) ([]partSpec, error) {
 
 // grubEntry: one boot menu entry per generation; dir is the ESP-relative
 // directory holding that generation's kernel+initramfs ("" = ESP root).
-// initExt is the initramfs filename extension: Alpine images are
-// initramfs-<kver>, arch images initramfs-<flavor>.img ("" keeps the
-// alpine byte-identical shape). kern+date (#8) only decorate the menu
-// title: picking a rollback entry by number alone is guesswork.
+// initName is the initrd file name in that dir: Alpine images are
+// initramfs-<kver>, arch images initramfs-<flavor>.img, deb ships the
+// kernel's prebuilt initrd.img-<abi>. kern+date (#8) only decorate the
+// menu title: picking a rollback entry by number alone is guesswork.
 type grubEntry struct {
-	gen     int
-	kver    string
-	dir     string
-	initExt string
-	kern    string
-	date    string
+	gen      int
+	kver     string
+	dir      string
+	initName string
+	kern     string
+	date     string
 }
 
 // bootCmdline is the one kernel command line both boot managers render:
@@ -341,8 +341,8 @@ func renderLoaderConf(timeout, curGen int) string {
 }
 
 func renderLoaderEntry(en grubEntry, cmdline string) string {
-	return fmt.Sprintf("title %s\nlinux %s/vmlinuz-%s\ninitrd %s/initramfs-%s%s\noptions %s kodos.generation=%d\n",
-		entryTitle(en), en.dir, en.kver, en.dir, en.kver, en.initExt, cmdline, en.gen)
+	return fmt.Sprintf("title %s\nlinux %s/vmlinuz-%s\ninitrd %s/%s\noptions %s kodos.generation=%d\n",
+		entryTitle(en), en.dir, en.kver, en.dir, en.initName, cmdline, en.gen)
 }
 
 // bootloaderType decides which boot manager the op maintains. generate.lua
@@ -382,9 +382,9 @@ terminal_output serial console
 		title := entryTitle(en)
 		fmt.Fprintf(&b, `menuentry '%s' {
 	linux %s/vmlinuz-%s %s kodos.generation=%d
-	initrd %s/initramfs-%s%s
+	initrd %s/%s
 }
-`, title, en.dir, en.kver, cmdline, en.gen, en.dir, en.kver, en.initExt)
+`, title, en.dir, en.kver, cmdline, en.gen, en.dir, en.initName)
 	}
 	return b.String()
 }
@@ -1513,7 +1513,7 @@ func (e *executor) configureLocale(act map[string]any) error {
 	if def == "" {
 		return fmt.Errorf("configure_locale: no default")
 	}
-	if e.meta != nil && e.meta.Distro == "arch" {
+	if e.meta != nil && (e.meta.Distro == "arch" || e.meta.Distro == "deb") {
 		// glibc convention: enable the locale in /etc/locale.gen, expose
 		// LANG in /etc/locale.conf; locale-gen runs at activation (the
 		// live /etc only exists then — see the activate_generation hook).
@@ -1532,7 +1532,7 @@ func (e *executor) configureKeyboard(act map[string]any) error {
 	if keymap == "" {
 		keymap = layout
 	}
-	if e.meta != nil && e.meta.Distro == "arch" {
+	if e.meta != nil && (e.meta.Distro == "arch" || e.meta.Distro == "deb") {
 		return e.writeFileTo("/etc/vconsole.conf", fmt.Sprintf("KEYMAP=%s\n", keymap), 0o644)
 	}
 	return e.writeFileTo("/etc/conf.d/keymaps",
@@ -1559,7 +1559,7 @@ func (e *executor) configureTimezone(act map[string]any) error {
 
 func (e *executor) loadKernelModules(act map[string]any) error {
 	mods := strList(act, "modules")
-	arch := e.meta != nil && e.meta.Distro == "arch"
+	systemd := e.meta != nil && (e.meta.Distro == "arch" || e.meta.Distro == "deb")
 	// systemd-modules-load reads /etc/modules-load.d/*.conf at boot
 	// (Alpine's /etc/modules is an OpenRC-only file).
 	// AUTHORITATIVE list, not append: kodos owns this file, and an
@@ -1567,7 +1567,7 @@ func (e *executor) loadKernelModules(act map[string]any) error {
 	// remove it from the machine (jetKVM sr_mod boot stall, 2026-11-26:
 	// ~40s of coldplug waiting for a phantom CD drive).
 	rel := filepath.Join(e.s.chroot, "etc/modules")
-	if arch {
+	if systemd {
 		rel = filepath.Join(e.s.chroot, "etc/modules-load.d/kodos.conf")
 	}
 	// chrootResolve: live /etc entries may be chroot-rooted managed links;
@@ -1833,7 +1833,7 @@ func (e *executor) createUser(act map[string]any) error {
 
 func (e *executor) enableService(act map[string]any) error {
 	unit, runlevel := field(act, "unit"), field(act, "runlevel")
-	if e.meta != nil && e.meta.Distro == "arch" {
+	if e.meta != nil && (e.meta.Distro == "arch" || e.meta.Distro == "deb") {
 		return e.enableServiceSystemd(act, unit, runlevel)
 	}
 	os.MkdirAll(filepath.Join(e.s.chroot, "etc/runlevels", runlevel), 0o755)
@@ -1919,7 +1919,7 @@ func (e *executor) enableServiceSystemd(act map[string]any, unit, runlevel strin
 // live chroot everywhere else).
 func (e *executor) snapshotRunlevels(rootDir string) map[string]bool {
 	set := map[string]bool{}
-	if e.meta != nil && e.meta.Distro == "arch" {
+	if e.meta != nil && (e.meta.Distro == "arch" || e.meta.Distro == "deb") {
 		// same key space as declaredRunlevels: "<target>.wants/<unitFile>"
 		sysDir := filepath.Join(rootDir, "etc/systemd/system")
 		sysDirs, err := os.ReadDir(sysDir)
@@ -1970,7 +1970,7 @@ func (e *executor) reconcileRunlevels() error {
 	if len(e.declaredRunlevels) == 0 {
 		return nil // this stream does not manage services: hands off
 	}
-	if e.meta != nil && e.meta.Distro == "arch" {
+	if e.meta != nil && (e.meta.Distro == "arch" || e.meta.Distro == "deb") {
 		return e.reconcileWants()
 	}
 	rlRoot := filepath.Join(e.s.chroot, "etc/runlevels")
@@ -2312,12 +2312,17 @@ func (e *executor) installBootloader(act map[string]any) error {
 		// BOTH paths, so it must be the flavor here, not the modules dir.
 		kver = archJobs[0].Flavor
 	}
-	initExt := ""
-	if e.meta.Distro == "arch" {
-		// arch images are named initramfs-<flavor>.img; per-kernel
-		// existence + content guards already ran in the build loop.
-		initExt = ".img"
-	} else {
+	// guard the CURRENT generation's initrd (what was just built); the
+	// arch per-kernel guards already ran in the build loop above.
+	if e.meta.Distro == "deb" {
+		// deb kernels ship a PREBUILT /boot/initrd.img-<abi> inside the
+		// package (no mkinitfs/mkinitcpio run): the sha-gated .deb fetch
+		// is the integrity gate, so existence is the check here. The
+		// busybox skeleton probe is alpine's — a deb initrd carries systemd.
+		if _, err := os.Stat(filepath.Join(gen, "boot", "initrd.img-"+kver)); err != nil {
+			return fmt.Errorf("bootloader: no initrd for kernel %s (kernel package missing initrd.img-%s?)", kver, kver)
+		}
+	} else if e.meta.Distro != "arch" {
 		if _, err := os.Stat(filepath.Join(gen, "boot", "initramfs-"+kver)); err != nil {
 			return fmt.Errorf("bootloader: no initramfs for kernel %s (mkinitfs failed?)", kver)
 		}
@@ -2347,7 +2352,19 @@ func (e *executor) installBootloader(act map[string]any) error {
 	bootDst := e.s.chrootResolve(filepath.Join(e.s.chroot, "boot"))
 	genIdx := e.meta.Generation
 	ck, cd := genDecor(filepath.Join(e.s.root(), "generation", strconv.Itoa(genIdx)))
-	entries := []grubEntry{{genIdx, kver, "", initExt, ck, cd}}
+	// per-entry initrd name: rollback generations carry their OWN kver
+	// (gkv), so the distro naming maps it, not the current kernel.
+	initNameFor := func(k string) string {
+		switch e.meta.Distro {
+		case "arch":
+			return "initramfs-" + k + ".img" // kver IS the flavor (see above)
+		case "deb":
+			return "initrd.img-" + k
+		default:
+			return "initramfs-" + k
+		}
+	}
+	entries := []grubEntry{{genIdx, kver, "", initNameFor(kver), ck, cd}}
 	genDirs, _ := filepath.Glob(filepath.Join(e.s.root(), "generation", "[0-9]*"))
 	slices.SortFunc(genDirs, func(a, b string) int {
 		x, _ := strconv.Atoi(filepath.Base(a))
@@ -2382,7 +2399,7 @@ func (e *executor) installBootloader(act map[string]any) error {
 		}); err != nil {
 			return fmt.Errorf("bootloader: generation %d boot copy: %w", g, err)
 		}
-		entries = append(entries, grubEntry{g, gkv, fmt.Sprintf("/gen-%d", g), initExt, gk, gdate})
+		entries = append(entries, grubEntry{g, gkv, fmt.Sprintf("/gen-%d", g), initNameFor(gkv), gk, gdate})
 	}
 	// prune ESP gen-N trees whose generation was pruned away
 	alive := map[string]bool{}

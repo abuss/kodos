@@ -271,3 +271,37 @@ func TestInstallPackagesDeb(t *testing.T) {
 		t.Errorf("store content missing: %v", err)
 	}
 }
+
+// TestRenderSourcesList: the pure sources.list renderer (Task 6).
+func TestRenderSourcesList(t *testing.T) {
+	if got := renderSourcesList("http://m", "trixie", []string{"main", "contrib"}); got != "deb http://m trixie main contrib\n" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// TestCmdExecDebSourcesList: a deb configure_repos action through the
+// cmdExec funnel writes /etc/apt/sources.list in the root (the plan's
+// smoke; TestCmdExecLockGate's harness shape).
+func TestCmdExecDebSourcesList(t *testing.T) {
+	dir := t.TempDir()
+	root := t.TempDir()
+	actionsPath := filepath.Join(dir, "actions.json")
+	metaPath := filepath.Join(dir, "generation.json")
+	if err := os.WriteFile(actionsPath,
+		[]byte(`{"schema_version":1,"distro":"deb","actions":[`+
+			`{"op":"configure_repos","type":"deb","mirror":"http://deb.example/debian",`+
+			`"suite":"trixie","components":["main","contrib"]}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(metaPath,
+		[]byte(`{"schema_version":1,"generation":1,"distro":"deb"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmdExec([]string{"-actions", actionsPath, "-metadata", metaPath, "-root", root}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(root, "etc/apt/sources.list"))
+	if err != nil || string(b) != "deb http://deb.example/debian trixie main contrib\n" {
+		t.Fatalf("sources.list: %v %q", err, b)
+	}
+}

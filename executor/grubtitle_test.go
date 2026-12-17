@@ -10,8 +10,8 @@ import (
 
 func TestGrubTitleDecor(t *testing.T) {
 	cfg := renderGrubCfg(5, "u", nil, []grubEntry{
-		{4, "linux", "/gen-4", ".img", "linux-7.3.6-arch1-1", "2026-11-29 05:07"},
-		{3, "linux", "", "", "", ""},
+		{4, "linux", "/gen-4", "initramfs-linux.img", "linux-7.3.6-arch1-1", "2026-11-29 05:07"},
+		{3, "linux", "", "initramfs-linux", "", ""},
 	})
 	if !strings.Contains(cfg, "menuentry 'Kodos generation 4 (linux-7.3.6-arch1-1, 2026-11-29 05:07)'") {
 		t.Errorf("decorated title missing:\n%s", cfg)
