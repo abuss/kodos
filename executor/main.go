@@ -347,6 +347,7 @@ func cmdSuitetest() error {
 		"test-equivalence.lua",
 		"test-generate.lua",
 		"test-lock.lua",
+		"test-deb.lua",
 		"test-arch-lock.lua",
 		"test-prelude.lua",
 	}

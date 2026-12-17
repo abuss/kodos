@@ -22,6 +22,7 @@ local resolve = require("resolve")
 local validate = require("validate")
 local json = require("json")
 local alpm = require("alpm")
+local debindex = require("debindex")
 
 -- parse one apk index (stanza-per-package; P=name V=version C=checksum,
 -- single-letter field keys, blank-line separated)
@@ -124,6 +125,7 @@ if arg[2] == "--consume" then
 end
 local index, allrec, ipaths = {}, {}, {}
 local archMode = false
+local debMode = false
 for i = (consume and 4 or 2), sep - 1 do
     if arg[i] ~= "-noboot" then
         ipaths[#ipaths + 1] = arg[i]
@@ -132,6 +134,13 @@ for i = (consume and 4 or 2), sep - 1 do
             archMode = true
             local repo = (arg[i]:match("([^/]-)%.%w+$") or arg[i]):match("([^/]+)$")
             for name, rec in pairs(alpm.parse(text, repo)) do
+                if not index[name] then index[name] = rec end
+            end
+        elseif debindex.is_deb_packages(text) then
+            debMode = true
+            -- plain gunzipped Packages text; first index wins (same order
+            -- rule as the apk path below)
+            for name, rec in pairs(debindex.parse(text)) do
                 if not index[name] then index[name] = rec end
             end
         else
@@ -274,13 +283,18 @@ end
 -- resolve + lock every distro package name
 local names, dropped = resolve.install_set(conf, backend, noboot)
 local missing, locked = 0, {}
-for _, n in ipairs(names) do
-    local rec = index[n]
-    if not rec or not rec.version then
-        io.stderr:write("LOCK ERROR: " .. n .. " not found in indexes\n")
-        missing = missing + 1
-    else
-        locked[n] = { version = rec.version, checksum = rec.checksum }
+-- deb: the closure resolves requests itself (a request may be a virtual
+-- name provided by another package), so the per-name gate below does not
+-- apply; closure errors are fatal and missing stays 0
+if not debMode then
+    for _, n in ipairs(names) do
+        local rec = index[n]
+        if not rec or not rec.version then
+            io.stderr:write("LOCK ERROR: " .. n .. " not found in indexes\n")
+            missing = missing + 1
+        else
+            locked[n] = { version = rec.version, checksum = rec.checksum }
+        end
     end
 end
 
@@ -309,7 +323,23 @@ end
 -- (packaged as file:// repos). Every package the machine needs ends up
 -- pinned; the executor then re-resolves live and hard-errors on any
 -- version drift.
-if archMode then
+if debMode then
+    local ok, res = pcall(debindex.closure, names, index)
+    if not ok then
+        io.stderr:write("LOCK ERROR: " .. tostring(res) .. "\n")
+        os.exit(1)
+    end
+    locked = res
+    -- deb index snapshots carry only the current version per package: a pin
+    -- is an assertion that the repo still ships exactly that version
+    for n, want in pairs(pinset) do
+        if locked[n] and locked[n].version ~= want then
+            io.stderr:write(("LOCK ERROR: deb index carries %s=%s but config pins %s=%s\n")
+                            :format(n, locked[n].version, n, want))
+            os.exit(1)
+        end
+    end
+elseif archMode then
     local ok, res = pcall(alpm.closure, names, index)
     if not ok then
         io.stderr:write("LOCK ERROR: " .. tostring(res) .. "\n")

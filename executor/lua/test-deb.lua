@@ -186,4 +186,105 @@ assert(not ok9 and tostring(err9):find("breakapp", 1, true)
 local locked10 = debindex.closure({ "realapp" }, cidx)
 assert(locked10["foo"] and not locked10["foov"], "real beats provides")
 
+-- ====== 5. integration: lockfile.lua main mode against a synthetic deb
+-- index. Scratch files live in cwd (same convention as test-lock.lua);
+-- -noboot keeps the requested set to the config's own packages.
+local function scratch(name, body)
+    local f = assert(io.open(name, "w"))
+    f:write(body)
+    f:close()
+    return name
+end
+
+local PKGS = table.concat({
+    "Package: ktest-app",
+    "Version: 1.0",
+    "Filename: pool/main/k/ktest-app/ktest-app_1.0_amd64.deb",
+    "SHA256: sha-app",
+    "Depends: ktest-dep (>= 0.5)",
+    "",
+    "Package: ktest-dep",
+    "Version: 0.5",
+    "Filename: pool/main/k/ktest-dep/ktest-dep_0.5_amd64.deb",
+    "SHA256: sha-dep",
+    "",
+}, "\n")
+
+local idx_path = scratch("_scratch_deb_pkgs", PKGS)
+-- full schema shape (validate runs in lockfile main mode); -noboot keeps
+-- the requested set to the config's own packages
+local cfg_path = scratch("_scratch_deb_conf.lua", [[
+return {
+    repos = { base = { type = "deb", mirror = "http://mirror.invalid", suite = "trixie" } },
+    boot = { bootloader = { type = "grub", efi = true, timeout = 5 } },
+    system = { host_name = "debtest", locale = { default = "C.UTF-8" } },
+    generations = { storage = "store", root = "/kod" },
+    storage = { devices = { disk0 = { device = "/dev/nbd0", type = "gpt", efi = true,
+        partitions = {
+            { name = "boot", size = "512MB", type = "esp", filesystem = "vfat",
+              mountpoint = "/boot", check = false },
+            { name = "root", size = "100%", type = "linux", filesystem = "ext4",
+              mountpoint = "/" } } } } },
+    packages = { { repo = "base", name = "ktest-app" } },
+}
+]])
+
+local function run_lock(cfgfile)
+    local args = { "0", "-noboot", idx_path, "--", cfgfile }
+    if os.getenv("KODOS_INPROCESS") == "1" then
+        return kodos_run("lockfile.lua", unpack(args))
+    end
+    local h = assert(io.popen((os.getenv("KODOS_LUA_CMD") or "lua")
+        .. " lockfile.lua " .. table.concat(args, " ") .. " 2>/dev/null"))
+    local out = h:read("*a")
+    h:close()
+    return out
+end
+
+local out = run_lock(cfg_path)
+assert(out:find('"kind": "kodos-generation"', 1, true), "generation kind")
+assert(out:find('"distro": "deb"', 1, true), "distro must be deb")
+assert(out:find('"filename": "pool/main/k/ktest-app/ktest-app_1.0_amd64.deb"', 1, true),
+       "requested entry must carry its Filename pin")
+assert(out:find('"checksum": "sha-app"', 1, true),
+       "requested entry must carry the index checksum")
+assert(out:find('"ktest-dep": {', 1, true), "closure ran: dependency locked")
+
+-- determinism: same index -> byte-identical generation
+assert(out == run_lock(cfg_path), "deb generation output is not deterministic")
+
+-- pin drift: the index carries a version the config's pin disagrees with
+-- -> loud error, mirroring arch
+local cfg_pin = scratch("_scratch_deb_pin.lua", [[
+return {
+    repos = { base = { type = "deb", mirror = "http://mirror.invalid", suite = "trixie" } },
+    boot = { bootloader = { type = "grub", efi = true, timeout = 5 } },
+    system = { host_name = "debtest", locale = { default = "C.UTF-8" } },
+    generations = { storage = "store", root = "/kod" },
+    storage = { devices = { disk0 = { device = "/dev/nbd0", type = "gpt", efi = true,
+        partitions = {
+            { name = "boot", size = "512MB", type = "esp", filesystem = "vfat",
+              mountpoint = "/boot", check = false },
+            { name = "root", size = "100%", type = "linux", filesystem = "ext4",
+              mountpoint = "/" } } } } },
+    packages = { { repo = "base", name = "ktest-app", version = "9.9" } },
+}
+]])
+local okpin, e
+if os.getenv("KODOS_INPROCESS") == "1" then
+    okpin, e = pcall(kodos_run, "lockfile.lua", "0", "-noboot", idx_path, "--", cfg_pin)
+else
+    local h = assert(io.popen((os.getenv("KODOS_LUA_CMD") or "lua")
+        .. " lockfile.lua 0 -noboot " .. idx_path .. " -- " .. cfg_pin .. " 2>&1"))
+    e = h:read("*a")
+    h:close()
+    okpin = false
+end
+assert(not okpin, "a pin the index disagrees with must abort the lock")
+assert(tostring(e):find("ktest-app", 1, true), "pin-drift error must name the package")
+
+os.remove(idx_path)
+os.remove(cfg_path)
+os.remove(cfg_pin)
+
 print("test-deb: ok")
