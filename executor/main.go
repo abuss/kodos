@@ -672,9 +672,9 @@ func (e *executor) installPackages(act map[string]any) error {
 		return fmt.Errorf("install_packages before configure_repos: no repos captured")
 	}
 	names := strList(act, "names")
-	if e.meta.Distro == "arch" {
+	if e.meta.Distro == "arch" || e.meta.Distro == "deb" {
 		// lockfile.lua already emitted the FULL closure as pins: the pins
-		// ARE the resolved set; no live solver on the arch exec path.
+		// ARE the resolved set; no live solver on the arch/deb exec paths.
 		for _, n := range names {
 			if _, ok := e.meta.Packages[n]; !ok {
 				return fmt.Errorf("install_packages %s: not pinned in generation metadata", n)
@@ -688,7 +688,7 @@ func (e *executor) installPackages(act map[string]any) error {
 			return err
 		}
 		e.resolved = resolved
-		fmt.Printf("install_packages: %d requested -> %d pinned (arch: lockfile closure is authoritative)\n",
+		fmt.Printf("install_packages: %d requested -> %d pinned (arch/deb: lockfile closure is authoritative)\n",
 			len(names), len(resolved))
 		return nil
 	}
@@ -852,6 +852,9 @@ func (e *executor) fetchMissing(resolved map[string]string) error {
 func (e *executor) fetchUnpack(name, version string) error {
 	if e.meta.Distro == "arch" {
 		return e.fetchUnpackArch(name, version)
+	}
+	if e.meta.Distro == "deb" {
+		return e.fetchUnpackDeb(name, version)
 	}
 	client := &http.Client{Timeout: 5 * time.Minute}
 	var body io.ReadCloser

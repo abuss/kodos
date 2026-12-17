@@ -1,14 +1,21 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/klauspost/compress/zstd"
+	"github.com/ulikunitz/xz"
 )
 
 // TestFetchDebIndexes: the mirror serves gzipped synthetic Packages per
@@ -99,5 +106,168 @@ func TestStreamIndexesDebLocalRepos(t *testing.T) {
 	_, err := streamIndexes(rs, t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "local file:// repos are not supported yet") {
 		t.Fatalf("want local-repos fatal, got %v", err)
+	}
+}
+
+// makeDebFixture builds a hand-crafted .deb: an ar archive with
+// debian-binary (2.0\n), a stub control.tar.gz, and data.tar.<ext>
+// holding etc/hello. ext picks the compressor: "gz", "xz", or "zst".
+func makeDebFixture(t *testing.T, ext string) []byte {
+	t.Helper()
+	var tarBuf bytes.Buffer
+	tw := tar.NewWriter(&tarBuf)
+	body := "hello-deb\n"
+	if err := tw.WriteHeader(&tar.Header{Name: "etc/hello", Mode: 0o644, Size: int64(len(body))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var comp bytes.Buffer
+	switch ext {
+	case "gz":
+		zw := gzip.NewWriter(&comp)
+		zw.Write(tarBuf.Bytes())
+		zw.Close()
+	case "xz":
+		xw, xerr := xz.NewWriter(&comp)
+		if xerr != nil {
+			t.Fatal(xerr)
+		}
+		xw.Write(tarBuf.Bytes())
+		xw.Close()
+	case "zst":
+		zw, err := zstd.NewWriter(&comp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zw.Write(tarBuf.Bytes())
+		zw.Close()
+	default:
+		t.Fatalf("unknown ext %q", ext)
+	}
+	var ctl bytes.Buffer
+	cw := gzip.NewWriter(&ctl)
+	cw.Write([]byte("stub"))
+	cw.Close()
+
+	var ar bytes.Buffer
+	ar.WriteString("!<arch>\n")
+	add := func(name string, payload []byte) {
+		// 60-byte ar header: name/date/uid/gid/mode/size + "`\n" magic
+		fmt.Fprintf(&ar, "%-16s%-12s%-6s%-6s%-8s%-10d`\n", name, "D", "0", "0", "0", len(payload))
+		ar.Write(payload)
+		if len(payload)%2 == 1 {
+			ar.WriteByte('\n') // 2-byte alignment padding
+		}
+	}
+	add("debian-binary", []byte("2.0\n"))
+	add("control.tar.gz", ctl.Bytes())
+	add("data.tar."+ext, comp.Bytes())
+	return ar.Bytes()
+}
+
+const debFixturePath = "pool/main/f/fakepkg/fakepkg_1:2.0-1_amd64.deb"
+
+// TestFetchUnpackDeb: the epoch filename (raw ':' in the URL path) is
+// fetched from the mirror, sha256-verified BEFORE any store mutation, and
+// data.tar.<gz|xz|zst> extracts into the store dst identically.
+func TestFetchUnpackDeb(t *testing.T) {
+	for _, ext := range []string{"gz", "xz", "zst"} {
+		deb := makeDebFixture(t, ext)
+		sum := sha256.Sum256(deb)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/debian/"+debFixturePath {
+				http.NotFound(w, r)
+				return
+			}
+			w.Write(deb)
+		}))
+		root := t.TempDir()
+		e := &executor{s: &system{chroot: root}, arch: "amd64",
+			meta: &metadata{Distro: "deb", Generation: 0, Packages: map[string]pkgPin{
+				"fakepkg": {Version: "1:2.0-1", Checksum: hex.EncodeToString(sum[:]), Filename: debFixturePath},
+			}}}
+		e.mirror = srv.URL + "/debian"
+		err := e.fetchUnpackDeb("fakepkg", "1:2.0-1")
+		srv.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", ext, err)
+		}
+		got, rerr := os.ReadFile(filepath.Join(root, "kod/store/fakepkg/1:2.0-1/etc/hello"))
+		if rerr != nil {
+			t.Fatalf("%s: store content: %v", ext, rerr)
+		}
+		if string(got) != "hello-deb\n" {
+			t.Errorf("%s: got %q, want hello-deb", ext, got)
+		}
+	}
+}
+
+// TestFetchUnpackDebShaMismatch: wrong bytes on the wire -> sha mismatch
+// error naming name+version, and the store is untouched (Review Focus 3).
+func TestFetchUnpackDebShaMismatch(t *testing.T) {
+	deb := makeDebFixture(t, "gz")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(deb)
+	}))
+	defer srv.Close()
+	root := t.TempDir()
+	e := &executor{s: &system{chroot: root}, arch: "amd64",
+		meta: &metadata{Distro: "deb", Generation: 0, Packages: map[string]pkgPin{
+			"fakepkg": {Version: "1:2.0-1", Checksum: strings.Repeat("0", 64), Filename: debFixturePath},
+		}}}
+	e.mirror = srv.URL + "/debian"
+	err := e.fetchUnpackDeb("fakepkg", "1:2.0-1")
+	if err == nil || !strings.Contains(err.Error(), "checksum mismatch") ||
+		!strings.Contains(err.Error(), "fakepkg") {
+		t.Fatalf("want checksum mismatch naming fakepkg, got %v", err)
+	}
+	if _, serr := os.Stat(filepath.Join(root, "kod/store/fakepkg")); !os.IsNotExist(serr) {
+		t.Errorf("sha mismatch must not touch the store: %v", serr)
+	}
+}
+
+// TestFetchUnpackDebNoFilename: a pin without Filename is a loud error.
+func TestFetchUnpackDebNoFilename(t *testing.T) {
+	e := &executor{s: &system{chroot: t.TempDir()}, arch: "amd64",
+		meta: &metadata{Distro: "deb", Generation: 0, Packages: map[string]pkgPin{
+			"fakepkg": {Version: "1:2.0-1", Checksum: "abc"},
+		}}}
+	e.mirror = "http://deb.invalid/debian"
+	err := e.fetchUnpackDeb("fakepkg", "1:2.0-1")
+	if err == nil || !strings.Contains(err.Error(), "filename") {
+		t.Fatalf("want loud no-filename error, got %v", err)
+	}
+}
+
+// TestInstallPackagesDeb: the deb install branch treats the pins as the
+// resolved set (debindex closure is authoritative) and fetches through
+// fetchUnpackDeb into the store.
+func TestInstallPackagesDeb(t *testing.T) {
+	deb := makeDebFixture(t, "gz")
+	sum := sha256.Sum256(deb)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/debian/"+debFixturePath {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write(deb)
+	}))
+	defer srv.Close()
+	root := t.TempDir()
+	e := &executor{s: &system{chroot: root}, arch: "amd64",
+		meta: &metadata{Distro: "deb", Generation: 0, Packages: map[string]pkgPin{
+			"fakepkg": {Version: "1:2.0-1", Checksum: hex.EncodeToString(sum[:]), Filename: debFixturePath},
+		}}}
+	e.mirror = srv.URL + "/debian"
+	if err := e.installPackages(map[string]any{"names": []any{"fakepkg"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "kod/store/fakepkg/1:2.0-1/etc/hello")); err != nil {
+		t.Errorf("store content missing: %v", err)
 	}
 }

@@ -16,9 +16,12 @@ func TestCheckDistro(t *testing.T) {
 	if err := checkDistro(acts("arch"), &metadata{Distro: "arch"}); err != nil {
 		t.Errorf("arch must be accepted, got: %v", err)
 	}
-	err := checkDistro(acts("deb"), &metadata{Distro: "deb"})
-	if err == nil || !strings.Contains(err.Error(), "deb") {
-		t.Errorf("deb must be rejected naming the distro, got: %v", err)
+	if err := checkDistro(acts("deb"), &metadata{Distro: "deb"}); err != nil {
+		t.Errorf("deb must be accepted, got: %v", err)
+	}
+	err := checkDistro(acts("fedora"), &metadata{Distro: "fedora"})
+	if err == nil || !strings.Contains(err.Error(), "fedora") {
+		t.Errorf("fedora must be rejected naming the distro, got: %v", err)
 	}
 	err = checkDistro(acts("arch"), &metadata{Distro: "alpine"})
 	if err == nil || !strings.Contains(err.Error(), "disagree") {
