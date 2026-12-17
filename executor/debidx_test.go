@@ -109,19 +109,25 @@ func TestStreamIndexesDebLocalRepos(t *testing.T) {
 	}
 }
 
+// debFile is one extra data.tar entry for makeDebFixture.
+type debFile struct{ name, body string }
+
 // makeDebFixture builds a hand-crafted .deb: an ar archive with
 // debian-binary (2.0\n), a stub control.tar.gz, and data.tar.<ext>
 // holding etc/hello. ext picks the compressor: "gz", "xz", or "zst".
-func makeDebFixture(t *testing.T, ext string) []byte {
+// extra files are appended to data.tar after etc/hello.
+func makeDebFixture(t *testing.T, ext string, extra ...debFile) []byte {
 	t.Helper()
 	var tarBuf bytes.Buffer
 	tw := tar.NewWriter(&tarBuf)
-	body := "hello-deb\n"
-	if err := tw.WriteHeader(&tar.Header{Name: "etc/hello", Mode: 0o644, Size: int64(len(body))}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tw.Write([]byte(body)); err != nil {
-		t.Fatal(err)
+	entries := append([]debFile{{"etc/hello", "hello-deb\n"}}, extra...)
+	for _, e := range entries {
+		if err := tw.WriteHeader(&tar.Header{Name: e.name, Mode: 0o644, Size: int64(len(e.body))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(e.body)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := tw.Close(); err != nil {
 		t.Fatal(err)
