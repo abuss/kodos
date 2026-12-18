@@ -476,7 +476,8 @@ func selftestPure() {
 	// -nographic; current generation first (default=0), every other
 	// surviving generation as its own entry from its ESP gen-N dir
 	cfg := renderGrubCfg(5, "UUID-X", []string{"quiet"}, []grubEntry{
-		{4, "6.18.63-r0", "", "", "linux-6.18.63-r0", "2026-11-29 05:00"}, {3, "6.18.60-r0", "/gen-3", "", "", ""}})
+		{4, "6.18.63-r0", "", "initramfs-6.18.63-r0", "linux-6.18.63-r0", "2026-11-29 05:00"},
+		{3, "6.18.60-r0", "/gen-3", "initramfs-6.18.60-r0", "", ""}})
 	check(strings.Contains(cfg, "linux /vmlinuz-6.18.63-r0 root=UUID=UUID-X ro quiet"),
 		"grub cmdline, got:\n%s", cfg)
 	check(strings.Contains(cfg, "initrd /gen-3/initramfs-6.18.60-r0"),
@@ -493,7 +494,7 @@ func selftestPure() {
 	// at the grub menu). Input both, output both, no arg sniffing.
 	serialCfg := renderGrubCfg(5, "UUID-X",
 		[]string{"console=tty0", "console=ttyS0,115200"},
-		[]grubEntry{{4, "6.18.63-r0", "", "", "", ""}})
+		[]grubEntry{{4, "6.18.63-r0", "", "initramfs-6.18.63-r0", "", ""}})
 	for name, g := range map[string]string{"quiet-args grub": cfg, "serial-args grub": serialCfg} {
 		check(strings.Contains(g, "terminal_input serial console"),
 			"%s must accept console keyboard, got:\n%s", name, g)
@@ -512,7 +513,7 @@ func selftestPure() {
 	lc := renderLoaderConf(7, 4)
 	check(strings.Contains(lc, "default=kodos-g4.conf") && strings.Contains(lc, "timeout=7"),
 		"loader.conf must default to the current generation, got:\n%s", lc)
-	le := renderLoaderEntry(grubEntry{3, "linux", "/gen-3", ".img", "linux-6.18", "2026-12-08 01:00"},
+	le := renderLoaderEntry(grubEntry{3, "linux", "/gen-3", "initramfs-linux.img", "linux-6.18", "2026-12-08 01:00"},
 		bootCmdline("UUID-X", []string{"quiet"}))
 	check(strings.Contains(le, "title Kodos generation 3 (linux-6.18, 2026-12-08 01:00)") &&
 		strings.Contains(le, "linux /gen-3/vmlinuz-linux") &&

@@ -401,16 +401,16 @@ func userApply(args []string) error {
 	if err := json.Unmarshal([]byte(genOut), &af); err != nil {
 		return fmt.Errorf("parse generate output: %w", err)
 	}
-	mirror, branches, repoType, localRepos, err := reposFromStream(af)
+	rs, err := reposFromStream(af)
 	if err != nil {
 		return err
 	}
 
 	// "base" is generate.lua's hardcoded name for the machine's remote
 	// repo, so it is reserved even when no system local repo uses it.
-	repoNames := make([]string, 0, len(localRepos)+1)
+	repoNames := make([]string, 0, len(rs.localRepos)+1)
 	repoNames = append(repoNames, "base")
-	for _, repo := range localRepos {
+	for _, repo := range rs.localRepos {
 		repoNames = append(repoNames, repo.name)
 	}
 	repoNamesJSON, err := json.Marshal(repoNames)
@@ -476,7 +476,7 @@ func userApply(args []string) error {
 		os.Setenv("KODOS_APK", p)
 		defer os.Unsetenv("KODOS_APK")
 	}
-	indexes, err := streamIndexes(mirror, branches, repoType, localRepos, tmp)
+	indexes, err := streamIndexes(rs, tmp)
 	if err != nil {
 		return err
 	}
@@ -497,7 +497,7 @@ func userApply(args []string) error {
 			wants = append(wants, pkgWant{name: pkg.Name, version: pkg.Version})
 		}
 	}
-	pins, err := lockWants(systemDir, indexes, wants, repoType)
+	pins, err := lockWants(systemDir, indexes, wants, rs.repoType)
 	if err != nil {
 		return err
 	}
@@ -520,9 +520,9 @@ func userApply(args []string) error {
 		x := &executor{
 			s:    &system{chroot: home, storeDir: userStore},
 			meta: &metadata{SchemaVersion: 1, Distro: af.Distro, Packages: pins},
-			arch: "x86_64", mirror: mirror, branches: branches,
+			arch: "x86_64", mirror: rs.mirror, branches: rs.branches,
 		}
-		for _, lr := range localRepos {
+		for _, lr := range rs.localRepos {
 			url := "file://" + lr.src
 			x.localRepos = append(x.localRepos, struct{ name, url, hostSrc string }{lr.name, url, lr.src})
 		}

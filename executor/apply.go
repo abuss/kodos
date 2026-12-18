@@ -57,62 +57,79 @@ func resolveConfig(arg string) (string, string, error) {
 type localRepoRef struct{ name, url, src string }
 
 // chooseIndexFetch decides which index fetcher apply runs from the
-// configure_repos repo type. Both fetchers also serve local repos: apk via
-// APKINDEX paths, arch via ALPM DBs under <url>/<name>/os/<arch>/ (see
-// build/mkarchrepo.sh — self-hosted kodos). Anything else is rejected
-// before any fetch happens.
+// configure_repos repo type. All fetchers also serve local repos where
+// supported: apk via APKINDEX paths, arch via ALPM DBs under
+// <url>/<name>/os/<arch>/ (see build/mkarchrepo.sh — self-hosted kodos).
+// deb indexes are remote-only in PR 1 (streamIndexes rejects its local
+// repos loudly). Anything else is rejected before any fetch happens.
 func chooseIndexFetch(repoType string, localRepos []localRepoRef) (string, error) {
 	switch repoType {
 	case "apk":
 		return "apk", nil
 	case "arch":
 		return "arch", nil
+	case "deb":
+		return "deb", nil
 	default:
 		return "", fmt.Errorf("apply: unsupported repo type %q", repoType)
 	}
 }
 
-// reposFromStream pulls mirror/branches/repo-type/local-repos out of the
+// repoStream is everything the index fetchers need from the
 // configure_repos action (apply step 2; shell.go reuses it for its own
-// repo access).
-func reposFromStream(af actionsFile) (mirror string, branches []string, repoType string, localRepos []localRepoRef, err error) {
+// repo access). suite/components are deb-only; branches are apk/arch-only.
+type repoStream struct {
+	mirror               string
+	branches, components []string
+	repoType, suite      string
+	localRepos           []localRepoRef
+}
+
+// reposFromStream pulls the fetch inputs out of the configure_repos action.
+func reposFromStream(af actionsFile) (repoStream, error) {
+	var rs repoStream
 	for _, act := range af.Actions {
 		if field(act, "op") != "configure_repos" {
 			continue
 		}
-		mirror = field(act, "mirror")
-		branches = strList(act, "branches")
-		repoType = field(act, "type")
-		if rs, _ := act["repos"].([]any); rs != nil {
-			for _, r := range rs {
+		rs.mirror = field(act, "mirror")
+		rs.branches = strList(act, "branches")
+		rs.components = strList(act, "components")
+		rs.repoType = field(act, "type")
+		rs.suite = field(act, "suite")
+		if rlist, _ := act["repos"].([]any); rlist != nil {
+			for _, r := range rlist {
 				m, _ := r.(map[string]any)
 				lr := localRepoRef{name: field(m, "name"), url: field(m, "url")}
 				lr.src, _ = m["src"].(string)
-				localRepos = append(localRepos, lr)
+				rs.localRepos = append(rs.localRepos, lr)
 			}
 		}
 		break
 	}
-	if mirror == "" || len(branches) == 0 {
-		return "", nil, "", nil, fmt.Errorf("no configure_repos op (or no mirror/branches) in the generated stream")
+	// deb indexes come from <mirror>/dists/<suite>/<component>/... — no
+	// branch list; every other type needs one.
+	if rs.mirror == "" || (rs.repoType != "deb" && len(rs.branches) == 0) {
+		return repoStream{}, fmt.Errorf("no configure_repos op (or no mirror/branches) in the generated stream")
 	}
-	return mirror, branches, repoType, localRepos, nil
+	return rs, nil
 }
 
 // streamIndexes fetches every index snapshot for a generated stream into
 // tmp (apply step 3; shell reuses it for floating -p resolves). A failed
 // fetch returns before any other side effect ran.
-func streamIndexes(mirror string, branches []string, repoType string, localRepos []localRepoRef, tmp string) ([]string, error) {
-	kind, err := chooseIndexFetch(repoType, localRepos)
+func streamIndexes(rs repoStream, tmp string) ([]string, error) {
+	kind, err := chooseIndexFetch(rs.repoType, rs.localRepos)
 	if err != nil {
 		return nil, err
 	}
 	var indexes []string
-	if kind == "arch" {
-		indexes, err = fetchArchIndexes(mirror, branches, "x86_64", tmp)
+	switch kind {
+	case "arch":
+		indexes, err = fetchArchIndexes(rs.mirror, rs.branches, "x86_64", tmp)
 		// local arch repos: same ALPM layout, branch dir = entry name;
 		// appended last so "first index wins" keeps the mirror authoritative.
-		for _, lr := range localRepos {
+		for _, lr := range rs.localRepos {
 			if err != nil {
 				break
 			}
@@ -124,8 +141,15 @@ func streamIndexes(mirror string, branches []string, repoType string, localRepos
 			extra, err = fetchArchIndexes(base, []string{lr.name}, "x86_64", tmp)
 			indexes = append(indexes, extra...)
 		}
-	} else {
-		indexes, err = fetchIndexes(mirror, branches, localRepos, tmp)
+	case "deb":
+		// PR 1: remote mirrors only; local file:// deb repos are a loud
+		// fatal, not a silent skip
+		if len(rs.localRepos) > 0 {
+			return nil, fmt.Errorf("deb: local file:// repos are not supported yet")
+		}
+		indexes, err = fetchDebIndexes(rs.mirror, rs.suite, rs.components, tmp)
+	default:
+		indexes, err = fetchIndexes(rs.mirror, rs.branches, rs.localRepos, tmp)
 	}
 	if err != nil {
 		return nil, err
@@ -403,7 +427,7 @@ func apply(o applyOpts) error {
 	}
 
 	// 2. the configure_repos action carries mirror/branches/repos (#6 always present; emitted after the mounts)
-	mirror, branches, repoType, localRepos, err := reposFromStream(af)
+	rs, err := reposFromStream(af)
 	if err != nil {
 		return err
 	}
@@ -425,7 +449,7 @@ func apply(o applyOpts) error {
 	}
 	var indexes []string
 	if lf == nil {
-		indexes, err = streamIndexes(mirror, branches, repoType, localRepos, tmp)
+		indexes, err = streamIndexes(rs, tmp)
 		if err != nil {
 			return err
 		}
