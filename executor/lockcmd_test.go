@@ -299,7 +299,7 @@ func TestLockRecordRejectsNonArch(t *testing.T) {
 	dir := t.TempDir()
 	cfg := writeCfg(t, dir, "config.lua", alpineConfigLua)
 	err := cmdLock([]string{"record", "-root", t.TempDir(), cfg})
-	if err == nil || !strings.Contains(err.Error(), "arch-only for now") {
+	if err == nil || !strings.Contains(err.Error(), "supports arch and deb only") {
 		t.Fatalf("want arch-only gate error, got %v", err)
 	}
 }
