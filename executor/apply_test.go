@@ -228,7 +228,7 @@ func TestApplyConsumesLockArchGate(t *testing.T) {
 	}
 	err := apply(applyOpts{config: "../example/eszkoz/system.lua",
 		root: root, dryRun: true})
-	if err == nil || !strings.Contains(err.Error(), "lock consumption is arch-only for now") {
+	if err == nil || !strings.Contains(err.Error(), "lock consumption supports arch and deb only") {
 		t.Fatalf("want arch-only gate error, got %v", err)
 	}
 	if _, e := os.Stat(filepath.Join(root, "kod", "actions")); !os.IsNotExist(e) {
