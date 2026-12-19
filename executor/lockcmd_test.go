@@ -4,12 +4,20 @@ package main
 // atomic write. Plain testing style, mirroring ir_test.go.
 
 import (
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func seedLock(t *testing.T) *lockFile {
@@ -199,6 +207,25 @@ const alpineConfigLua = `return {
 }
 `
 
+// debConfigLua: minimal deb config (the test-deb.lua fixture shape).
+// components are declared so index-only tests fetch exactly one component
+// path; the mirror is never dialed by record.
+const debConfigLua = `return {
+    repos = { base = { type = "deb", mirror = "http://mirror.invalid", suite = "trixie",
+                       components = { "main" } } },
+    boot = { bootloader = { type = "grub", efi = true, timeout = 5 } },
+    system = { host_name = "debtest", locale = { default = "C.UTF-8" } },
+    generations = { storage = "store", root = "/kod" },
+    storage = { devices = { disk0 = { device = "/dev/nbd0", type = "gpt", efi = true,
+        partitions = {
+            { name = "boot", size = "512MB", type = "esp", filesystem = "vfat",
+              mountpoint = "/boot", check = false },
+            { name = "root", size = "100%", type = "linux", filesystem = "ext4",
+              mountpoint = "/" } } } } },
+    packages = { { repo = "base", name = "ktest-app" } },
+}
+`
+
 func writeCfg(t *testing.T, dir, name, content string) string {
 	t.Helper()
 	p := filepath.Join(dir, name)
@@ -301,6 +328,143 @@ func TestLockRecordRejectsNonArch(t *testing.T) {
 	err := cmdLock([]string{"record", "-root", t.TempDir(), cfg})
 	if err == nil || !strings.Contains(err.Error(), "supports arch and deb only") {
 		t.Fatalf("want arch-only gate error, got %v", err)
+	}
+}
+
+// TestLockRecordDeb: #12 PR 2 — record works for deb with no extra Go code:
+// it copies the stamped generation (pins carry filename) plus the requested
+// names from the lua install-set gate, which deb now passes.
+func TestLockRecordDeb(t *testing.T) {
+	dir := t.TempDir()
+	root := t.TempDir()
+	cfg := writeCfg(t, dir, "config.lua", debConfigLua)
+
+	// fabricate the current generation the lock records FROM
+	genDir := filepath.Join(root, "kod", "generation")
+	if err := os.MkdirAll(filepath.Join(genDir, "1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	genJSON := `{"schema_version":1,"generation":1,"distro":"deb","timestamp":"2026-12-17T10:00:00Z",` +
+		`"packages":{"bash":{"version":"5.2.15-2+b7","checksum":"abc",` +
+		`"filename":"pool/main/b/bash/bash_5.2.15-2+b7_amd64.deb"}}}`
+	if err := os.WriteFile(filepath.Join(genDir, "1", "generation.json"), []byte(genJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("1", filepath.Join(genDir, "current")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := cmdLock([]string{"record", "-root", root, cfg}); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+	lf, err := tryLoadLock(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lf.Distro != "deb" || lf.SourceGeneration != 1 {
+		t.Errorf("stamp: distro=%q gen=%d, want deb/1", lf.Distro, lf.SourceGeneration)
+	}
+	if lf.ArchiveDate != "2026-12-17" {
+		t.Errorf("archive_date = %q, want 2026-12-17 (the generation timestamp's date)", lf.ArchiveDate)
+	}
+	bash := lf.Packages["bash"]
+	if bash.Version != "5.2.15-2+b7" || bash.Checksum != "abc" ||
+		bash.Filename != "pool/main/b/bash/bash_5.2.15-2+b7_amd64.deb" {
+		t.Errorf("bash pin = %#v, want version/checksum/filename preserved", bash)
+	}
+	seen := map[string]bool{}
+	for _, n := range lf.Requested {
+		seen[n] = true
+	}
+	if !seen["apt"] || !seen["ktest-app"] {
+		t.Errorf("requested missing deb backend/config names: %v", lf.Requested)
+	}
+}
+
+// TestLockUpdateDeb: #12 PR 2 — lock update accepts deb: it fetches the
+// synthetic index over httptest, the lua closure resolves the full install
+// set, and the lock carries filename pins. The diff path runs against the
+// seeded old lock.
+func TestLockUpdateDeb(t *testing.T) {
+	// every install-set name must resolve (the closure is fatal on a miss):
+	// base + kernel + bootloader + locale sets + the config's own package
+	var sb strings.Builder
+	for _, name := range []string{"apt", "systemd", "tzdata", "linux-image-amd64",
+		"firmware-linux", "grub-efi-amd64", "efibootmgr", "locales", "ktest-app"} {
+		sum := sha256.Sum256([]byte(name))
+		fmt.Fprintf(&sb, "Package: %s\nVersion: 1.0\nFilename: pool/main/%s/%s/%s_1.0_amd64.deb\nSHA256: %s\n\n",
+			name, name[:1], name, name, hex.EncodeToString(sum[:]))
+	}
+	pkgs := sb.String()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/debian/dists/trixie/main/binary-amd64/Packages.gz", func(w http.ResponseWriter, r *http.Request) {
+		gz := gzip.NewWriter(w)
+		gz.Write([]byte(pkgs))
+		gz.Close()
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	dir := t.TempDir()
+	root := t.TempDir()
+	cfg := writeCfg(t, dir, "config.lua",
+		strings.Replace(debConfigLua, "http://mirror.invalid", srv.URL+"/debian", 1))
+
+	// seed an old lock so the diff path runs
+	if err := writeLockFile(lockPathFor(root), &lockFile{
+		SchemaVersion: 1, Kind: "kodos-lock", Distro: "deb",
+		RecordedAt: "2026-12-01T00:00:00Z",
+		Requested:  []string{"bash"},
+		Packages:   map[string]pkgPin{"bash": {Version: "5.10", Checksum: "old"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	old := os.Stdout
+	rp, wp, perr := os.Pipe()
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	os.Stdout = wp
+	updErr := cmdLock([]string{"update", "-root", root, cfg})
+	wp.Close()
+	os.Stdout = old
+	out, _ := io.ReadAll(rp)
+	if updErr != nil {
+		t.Fatalf("update: %v\n--- stdout ---\n%s", updErr, out)
+	}
+	if !strings.Contains(string(out), "lock: +") {
+		t.Errorf("diff against the seeded lock missing from output:\n%s", out)
+	}
+
+	lf, err := tryLoadLock(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lf.Distro != "deb" {
+		t.Errorf("distro = %q, want deb", lf.Distro)
+	}
+	if want := time.Now().UTC().Format("2006-01-02"); lf.ArchiveDate != want {
+		t.Errorf("archive_date = %q, want today %q", lf.ArchiveDate, want)
+	}
+	if lf.SourceGeneration != 0 {
+		t.Errorf("source_generation = %d, want 0 (an update's closure is not stamped)", lf.SourceGeneration)
+	}
+	seen := map[string]bool{}
+	for _, n := range lf.Requested {
+		seen[n] = true
+	}
+	if !seen["apt"] {
+		t.Errorf("requested missing apt: %v", lf.Requested)
+	}
+	if len(lf.Packages) != 9 {
+		t.Errorf("packages = %d, want 9 (closure over the install set)", len(lf.Packages))
+	}
+	for n, pin := range lf.Packages {
+		if pin.Filename == "" || pin.Checksum == "" {
+			t.Errorf("pin %s lacks filename/checksum: %#v", n, pin)
+		}
 	}
 }
 
