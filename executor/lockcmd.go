@@ -190,7 +190,7 @@ func absLayers(layers []string) ([]string, error) {
 
 // lockRecord captures the current generation's closure into the lock: the
 // config's requested names come from lockfile.lua --install-set (config
-// only, arch-only gate), the pins from the stamped generation.json.
+// only, arch+deb gate), the pins from the stamped generation.json.
 func lockRecord(args []string) error {
 	fset := flag.NewFlagSet("lock record", flag.ContinueOnError)
 	fset.Usage = func() { lockUsage(fset.Output().(*os.File)) }
@@ -326,8 +326,9 @@ func lockUpdate(args []string) error {
 	lockArgs := append([]string{"0"}, indexes...)
 	lockArgs = append(lockArgs, "--", entry)
 	lockArgs = append(lockArgs, layers...)
-	// no KODOS_APK here: the distro gate below rejects anything but arch,
-	// and the arch closure branch is pure ALPM parsing (no apk binary).
+	// no KODOS_APK here: the distro gate below rejects alpine (its closure
+	// needs the apk binary this command deliberately doesn't wire); the
+	// arch and deb closure branches are pure parsing (no external binary).
 	out, err := runLuaScript("lockfile.lua", lockArgs, confDir)
 	if err != nil {
 		return fmt.Errorf("lock: %w", err)
@@ -340,8 +341,8 @@ func lockUpdate(args []string) error {
 	if err := json.Unmarshal([]byte(out), &res); err != nil {
 		return fmt.Errorf("lock: parse resolve output: %w", err)
 	}
-	if res.Distro != "arch" {
-		return fmt.Errorf("lock update: distro %s is not arch — lock lifecycle is arch-only for now", res.Distro)
+	if res.Distro != "arch" && res.Distro != "deb" {
+		return fmt.Errorf("lock update: distro %s — lock lifecycle supports arch and deb only", res.Distro)
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	old, err := tryLoadLock(rootAbs)

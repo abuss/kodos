@@ -28,6 +28,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -181,5 +182,239 @@ SHA256: %s
 	// Activation flipped current (chroot-absolute target).
 	if tgt, err := os.Readlink(filepath.Join(root, "kod/generation/current")); err != nil || tgt != "/kod/generation/0" {
 		t.Errorf("current link = %q (err %v), want /kod/generation/0", tgt, err)
+	}
+}
+
+// debApplySetup: shared infra for the PR-2 apply+lock integration tests —
+// the PR 1 trixie-shaped httptest mirror (with per-prefix request counters)
+// plus PATH shims that let the FULL generated stream (mounts, locale-gen,
+// install_bootloader) run unprivileged: every privileged op resolves
+// through exec.Command (run/chrootSh/mount), so stubs stand in (precedent:
+// user_test.go's shims). blkid answers the UUID/TYPE queries the mount,
+// fstab and bootloader paths make. Returns the root+config of a completed
+// apply #1 (live resolve: one index fetch, one pool fetch per closure
+// member) and the counters.
+func debApplySetup(t *testing.T) (root, cfgPath string, dists, pool *atomic.Int64) {
+	t.Helper()
+
+	// Every install-set name must resolve (the closure is fatal on a miss):
+	// base + kernel + bootloader + locale sets + the config's own package.
+	// ktest-app carries everything the post-install ops touch: the
+	// checkGenRunnable pair, the kernel stamps installBootloader demands,
+	// and a usr/ file for the bootloader's live-/usr re-merge.
+	names := []string{"apt", "systemd", "tzdata", "linux-image-amd64",
+		"firmware-linux", "grub-efi-amd64", "efibootmgr", "locales", "ktest-app"}
+	var sb strings.Builder
+	poolBytes := map[string][]byte{}
+	for _, name := range names {
+		fixture := makeDebFixture(t, "gz")
+		if name == "ktest-app" {
+			fixture = makeDebFixture(t, "gz",
+				debFile{"bin/sh", "sh-stub\n"}, debFile{"sbin/init", "init-stub\n"},
+				debFile{"boot/vmlinuz-6.12.0-testdeb", "vmlinuz-stub\n"},
+				debFile{"boot/initrd.img-6.12.0-testdeb", "initrd-stub\n"},
+				debFile{"usr/share/debtest-marker", "usr-0.1\n"})
+		}
+		sum := sha256.Sum256(fixture)
+		poolPath := fmt.Sprintf("pool/main/%s/%s/%s_1.0_amd64.deb", name[:1], name, name)
+		poolBytes["/debian/"+poolPath] = fixture
+		fmt.Fprintf(&sb, "Package: %s\nVersion: 1.0\nFilename: %s\nSHA256: %s\n\n",
+			name, poolPath, hex.EncodeToString(sum[:]))
+	}
+
+	shim := t.TempDir()
+	for name, body := range map[string]string{
+		"mount":    "#!/bin/sh\nexit 0\n",
+		"modprobe": "#!/bin/sh\nexit 0\n",
+		// Stands in for chroot(2)+/bin/sh: the script runs "inside" the
+		// target. The real grub-install creates /boot/grub (the grub.cfg
+		// write relies on it); locale-gen needs nothing on disk.
+		"chroot": "#!/bin/sh\n" +
+			"case \"$5\" in\n" +
+			"  *grub-install*) mkdir -p \"$1/boot/grub\" ;;\n" +
+			"esac\n" +
+			"exit 0\n",
+		"blkid": "#!/bin/sh\ncase \"$*\" in\n" +
+			"  *UUID*) echo test-uuid-0000-0000-000000000001 ;;\n" +
+			"  *TYPE*) echo ext4 ;;\n" +
+			"esac\nexit 0\n",
+	} {
+		if err := os.WriteFile(filepath.Join(shim, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", shim+":"+os.Getenv("PATH"))
+
+	var distsN, poolN atomic.Int64
+	mux := http.NewServeMux()
+	mux.HandleFunc("/debian/dists/", func(w http.ResponseWriter, r *http.Request) {
+		distsN.Add(1)
+		gz := gzip.NewWriter(w)
+		gz.Write([]byte(sb.String()))
+		gz.Close()
+	})
+	mux.HandleFunc("/debian/pool/", func(w http.ResponseWriter, r *http.Request) {
+		poolN.Add(1)
+		b, ok := poolBytes[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write(b)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	root = t.TempDir()
+	cfgPath = writeCfg(t, t.TempDir(), "config.lua",
+		strings.Replace(debConfigLua, "http://mirror.invalid", srv.URL+"/debian", 1))
+
+	// apply #1: live resolve. inplace strips the partition/format/swap ops;
+	// the rest of the stream runs through the shims against the temp root.
+	if err := apply(applyOpts{config: cfgPath, root: root, inplace: true}); err != nil {
+		t.Fatalf("apply #1: %v", err)
+	}
+	if got := distsN.Load(); got != 1 {
+		t.Errorf("apply #1 index fetches = %d, want 1", got)
+	}
+	if got := poolN.Load(); got != int64(len(names)) {
+		t.Errorf("apply #1 pool fetches = %d, want %d", got, len(names))
+	}
+	return root, cfgPath, &distsN, &poolN
+}
+
+// TestDebApplyConsumesLock: the PR-2 acceptance proof — a deb generation
+// applies live, `lock record` stamps it, and a second apply consumes the
+// lock: ZERO index fetches, packages re-fetched strictly from the lock's
+// filename pins, and the staged generation matches the lock pin-for-pin.
+//
+// apply #2 runs against a COLD root carrying only the recorded lock — the
+// lock's deployment shape. A warm store would skip every fetch (#34's
+// re-fetch-just-the-missing), hiding the pin path entirely.
+func TestDebApplyConsumesLock(t *testing.T) {
+	root, cfgPath, dists, pool := debApplySetup(t)
+
+	if err := cmdLock([]string{"record", "-root", root, cfgPath}); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+	lf, err := tryLoadLock(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lf.Distro != "deb" || lf.SourceGeneration != 0 {
+		t.Fatalf("lock stamp: distro=%q gen=%d, want deb/0", lf.Distro, lf.SourceGeneration)
+	}
+	for n, pin := range lf.Packages {
+		if pin.Filename == "" || pin.Checksum == "" {
+			t.Errorf("pin %s lacks filename/checksum: %#v", n, pin)
+		}
+	}
+
+	// The cold root installs from the lock alone.
+	root2 := t.TempDir()
+	lockB, err := os.ReadFile(lockPathFor(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(lockPathFor(root2)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lockPathFor(root2), lockB, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	distsBefore, poolBefore := dists.Load(), pool.Load()
+	if err := apply(applyOpts{config: cfgPath, root: root2, inplace: true}); err != nil {
+		t.Fatalf("apply #2 (lock consume): %v", err)
+	}
+	if got := dists.Load(); got != distsBefore {
+		t.Errorf("consume fetched indexes: dists %d -> %d, want unchanged", distsBefore, got)
+	}
+	if got, want := pool.Load(), poolBefore+int64(len(lf.Packages)); got != want {
+		t.Errorf("consume pool fetches = %d, want %d (packages re-fetched from the lock's pins)", got, want)
+	}
+
+	// The staged generation is the lock echoed: stamps + pin-for-pin.
+	genB, err := os.ReadFile(filepath.Join(root2, "kod/actions", "generation-0.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gen struct {
+		Kind     string            `json:"kind"`
+		Distro   string            `json:"distro"`
+		Kernel   string            `json:"kernel"`
+		Packages map[string]pkgPin `json:"packages"`
+	}
+	if err := json.Unmarshal(genB, &gen); err != nil {
+		t.Fatal(err)
+	}
+	if gen.Kind != "kodos-generation" || gen.Distro != "deb" {
+		t.Errorf("staged generation: kind=%q distro=%q, want kodos-generation/deb", gen.Kind, gen.Distro)
+	}
+	if gen.Kernel != "linux-image-amd64-1.0" {
+		t.Errorf("kernel stamp = %q, want linux-image-amd64-1.0", gen.Kernel)
+	}
+	if len(gen.Packages) != len(lf.Packages) {
+		t.Fatalf("staged packages = %d, lock = %d", len(gen.Packages), len(lf.Packages))
+	}
+	for n, want := range lf.Packages {
+		if got := gen.Packages[n]; got != want {
+			t.Errorf("pin %s: staged %#v, lock %#v", n, got, want)
+		}
+	}
+}
+
+// TestDebApplyLockFailureModes: the fail-closed pins around consume —
+// config drift dies in the gate BEFORE staging; a pin without a filename
+// dies at fetch time AFTER the generation is staged.
+func TestDebApplyLockFailureModes(t *testing.T) {
+	root, cfgPath, _, _ := debApplySetup(t)
+	if err := cmdLock([]string{"record", "-root", root, cfgPath}); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+
+	// (a) drift: the config drops a requested package — apply fails closed
+	// with the lock-carries-it message, and kod/actions keeps ONLY apply
+	// #1's staged files (the gate runs before staging).
+	base, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropCfg := writeCfg(t, filepath.Dir(cfgPath), "drop.lua",
+		strings.Replace(string(base),
+			`packages = { { repo = "base", name = "ktest-app" } },`, "packages = {},", 1))
+	err = apply(applyOpts{config: dropCfg, root: root, inplace: true})
+	if err == nil || !strings.Contains(err.Error(), "config no longer requests ktest-app") ||
+		!strings.Contains(err.Error(), "but the lock carries it") {
+		t.Fatalf("drift apply: want fail-closed drift error, got %v", err)
+	}
+	ents, err := os.ReadDir(filepath.Join(root, "kod/actions"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ents) != 2 {
+		t.Errorf("staging ran after the drift gate: kod/actions holds %d files, want 2", len(ents))
+	}
+
+	// (b) a pin without a filename fails at fetch time — after staging (the
+	// generation is written, then exec dies naming the pin). Cold root so
+	// the store must fetch the blanked pin (apt sorts first in fetchMissing).
+	lf, err := tryLoadLock(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := lf.Packages["apt"]
+	pin.Filename = ""
+	lf.Packages["apt"] = pin
+	root3 := t.TempDir()
+	if err := writeLockFile(lockPathFor(root3), lf); err != nil {
+		t.Fatal(err)
+	}
+	err = apply(applyOpts{config: cfgPath, root: root3, inplace: true})
+	if err == nil || !strings.Contains(err.Error(), "no filename/checksum pin") {
+		t.Fatalf("missing-pin apply: want fetch-time pin error, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root3, "kod/actions", "generation-0.json")); err != nil {
+		t.Errorf("missing-pin apply must stage the generation before exec fails: %v", err)
 	}
 }

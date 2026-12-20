@@ -197,11 +197,11 @@ f_arch:write('return { repos = { base = { type = "arch", '
              .. 'branches = { "core", "extra" } } } }')
 f_arch:close()
 
--- ====== --install-set: requested names, config only, arch-only ======
+-- ====== --install-set: requested names, config only, arch+deb ======
 -- alpine config: the record-side gate rejects it
 local aout, aok = lockrun("--install-set", "--", ESZ)
-assert(not aok, "install-set must reject non-arch backends")
-assert(aout:find("lock lifecycle is arch-only for now", 1, true), aout)
+assert(not aok, "install-set must reject backends without lock lifecycle")
+assert(aout:find("lock lifecycle supports arch and deb only", 1, true), aout)
 
 -- arch layer (eszkoz base + repos.base.type flip): succeeds, names out
 local cout0, cok0 = lockrun("--install-set", "--", ESZ, "_scratch_arch103.lua")
@@ -245,8 +245,8 @@ write_json103("_scratch_lock_al.json",
               { schema_version = 1, kind = "kodos-lock", distro = "alpine",
                 requested = {}, packages = {} })
 local gout, gok = lockrun("7", "--consume", "_scratch_lock_al.json", "--", ESZ)
-assert(not gok, "consume must reject non-arch backends")
-assert(gout:find("lock consumption is arch-only for now", 1, true), gout)
+assert(not gok, "consume must reject backends without lock lifecycle")
+assert(gout:find("lock consumption supports arch and deb only", 1, true), gout)
 
 -- drift: config requests a name the lock lacks
 local add_lock = { schema_version = 1, kind = "kodos-lock", distro = "arch",
@@ -298,8 +298,73 @@ for _, bad in ipairs({
     assert(bout:find("malformed lockfile", 1, true), bout)
 end
 
+-- ====== #12 PR 2: deb joins the lifecycle ======
+local f_deb = assert(io.open("_scratch_deb103.lua", "w"))
+f_deb:write('return { repos = { base = { type = "deb", mirror = "http://mirror.invalid", suite = "trixie" } } }')
+f_deb:close()
+
+-- install-set: the deb config passes the gate; backend sets are in the output
+local dout, dok = lockrun("--install-set", "--", ESZ, "_scratch_deb103.lua")
+assert(dok, "install-set (deb layer) failed: " .. dout)
+local dnames = jsonl.decode(dout).requested
+local dseen = {}
+for _, nm in ipairs(dnames) do dseen[nm] = true end
+for _, want in ipairs({ "apt", "systemd", "tzdata", "linux-image-amd64",
+                        "firmware-linux", "grub-efi-amd64", "efibootmgr" }) do
+    assert(dseen[want], "install-set missing deb set member " .. want)
+end
+
+-- consume: lock echoed verbatim (filename rides through), kernel stamped,
+-- deterministic
+local dpkgs = {}
+for _, nm in ipairs(dnames) do
+    dpkgs[nm] = { version = "1.0", checksum = "abc",
+                  filename = "pool/main/x/" .. nm .. "_1.0_amd64.deb" }
+end
+write_json103("_scratch_lock_deb103.json",
+              { schema_version = 1, kind = "kodos-lock", distro = "deb",
+                requested = dnames, packages = dpkgs })
+local g1, g1ok = lockrun("7", "--consume", "_scratch_lock_deb103.json", "--", ESZ, "_scratch_deb103.lua")
+assert(g1ok, "deb consume happy path failed: " .. g1)
+local dgen = jsonl.decode(g1)
+assert(dgen.distro == "deb", "consume output distro")
+-- eszkoz declares no kernel variant (default); deb's default kernel set
+-- leads with linux-image-amd64, stamped from the lock's version
+assert(dgen.kernel == "linux-image-amd64-1.0", "kernel stamp: " .. tostring(dgen.kernel))
+for nm, pin in pairs(dpkgs) do
+    local got = dgen.packages[nm]
+    assert(got and got.version == pin.version and got.checksum == pin.checksum
+               and got.filename == pin.filename, "verbatim pin " .. nm)
+end
+local g2out, _ = lockrun("7", "--consume", "_scratch_lock_deb103.json", "--", ESZ, "_scratch_deb103.lua")
+assert(g1 == g2out, "consume output not deterministic")
+
+-- wrong distro on a deb host: fail closed, never consumed
+write_json103("_scratch_lock_debal103.json",
+              { schema_version = 1, kind = "kodos-lock", distro = "alpine",
+                requested = {}, packages = {} })
+local w1, w1ok = lockrun("7", "--consume", "_scratch_lock_debal103.json", "--", ESZ, "_scratch_deb103.lua")
+assert(not w1ok, "consume must reject an alpine lock on a deb host")
+assert(w1:find("malformed lockfile: distro alpine (host is deb)", 1, true), w1)
+
+-- drift: the lock lacks a name the config requests (fails closed)
+local dropname = dnames[#dnames]
+local ddrop = {}
+for nm, pin in pairs(dpkgs) do if nm ~= dropname then ddrop[nm] = pin end end
+write_json103("_scratch_lock_debdrop103.json",
+              { schema_version = 1, kind = "kodos-lock", distro = "deb",
+                requested = dnames, packages = ddrop })
+local dr1, dr1ok = lockrun("7", "--consume", "_scratch_lock_debdrop103.json", "--", ESZ, "_scratch_deb103.lua")
+assert(not dr1ok, "drift must fail closed")
+assert(dr1:find("config requests " .. dropname, 1, true)
+           and dr1:find("but the lock has no entry", 1, true), dr1)
+
 os.remove("_scratch_arch103.lua")
+os.remove("_scratch_deb103.lua")
 os.remove("_scratch_pin103.lua")
 os.remove("_scratch_lock103.json")
 os.remove("_scratch_lock_al.json")
-print("PASS: lock lifecycle (install-set + consume + drift gates)")
+os.remove("_scratch_lock_deb103.json")
+os.remove("_scratch_lock_debal103.json")
+os.remove("_scratch_lock_debdrop103.json")
+print("PASS: lock lifecycle (install-set + consume + drift gates, arch+deb)")

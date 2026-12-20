@@ -64,8 +64,9 @@ end
 
 -- ====== CLI ======
 -- #103: --install-set mode (record side): print the config's requested
--- names as JSON, config only — no indexes, no closure. Arch-only: the
--- lock lifecycle ships arch-first (consume mode says the same for apply).
+-- names as JSON, config only — no indexes, no closure. Arch+deb: the
+-- lock lifecycle covers both; alpine still needs the KODOS_APK binary the
+-- lock command deliberately doesn't wire (consume mode says the same for apply).
 if arg[1] == "--install-set" then
     local sep0
     for i = 1, #arg do
@@ -84,8 +85,8 @@ if arg[1] == "--install-set" then
         os.exit(1)
     end
     local backend = resolve.backend_for(conf)
-    if backend.name ~= "arch" then
-        io.stderr:write("LOCK ERROR: lock lifecycle is arch-only for now\n")
+    if backend.name ~= "arch" and backend.name ~= "deb" then
+        io.stderr:write("LOCK ERROR: lock lifecycle supports arch and deb only\n")
         os.exit(1)
     end
     local inames = resolve.install_set(conf, backend, false)
@@ -194,10 +195,10 @@ walk(conf)
 
 -- ====== #103: consume mode — reproduce a recorded lock, no indexes ======
 if consume then
-    -- consumption gate: arch-only for now, BEFORE anything else (a lock on
-    -- an apk host is never a silent live fallback)
-    if backend.name ~= "arch" then
-        io.stderr:write("LOCK ERROR: lock consumption is arch-only for now "
+    -- consumption gate: arch+deb, BEFORE anything else (a lock on an
+    -- unsupported host is never a silent live fallback)
+    if backend.name ~= "arch" and backend.name ~= "deb" then
+        io.stderr:write("LOCK ERROR: lock consumption supports arch and deb only "
                         .. "(run 'kodos lock unlock' to go back to live resolve)\n")
         os.exit(1)
     end
