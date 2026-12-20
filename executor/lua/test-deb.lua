@@ -149,6 +149,17 @@ local CT = ""
         "sha-foov", "Provides: foo (= 2.0)")
     .. stanza("realapp", "1.0", "pool/main/r/realapp/realapp_1.0_amd64.deb",
         "sha-realapp", "Depends: foo")
+    -- operator table (policy §7.1): <= at-or-below, legacy > at-or-above.
+    -- ktest-dep is 0.5: satisfies <= 0.5 (boundary) and > 0.1, violates
+    -- <= 0.4 and > 0.6.
+    .. stanza("lteapp", "1.0", "pool/l/lteapp/lteapp_1.0_amd64.deb", "sha-lteapp",
+        "Depends: ktest-dep (<= 0.5)")
+    .. stanza("gtapp", "1.0", "pool/g/gtapp/gtapp_1.0_amd64.deb", "sha-gtapp",
+        "Depends: ktest-dep (> 0.1)")
+    .. stanza("ltefail", "1.0", "pool/l/ltefail/ltefail_1.0_amd64.deb", "sha-ltefail",
+        "Depends: ktest-dep (<= 0.4)")
+    .. stanza("gtfail", "1.0", "pool/g/gtfail/gtfail_1.0_amd64.deb", "sha-gtfail",
+        "Depends: ktest-dep (> 0.6)")
 
 local cidx = debindex.parse(CT)
 
@@ -218,6 +229,19 @@ assert(not pcall(debindex.closure, { "breaksat", "ktest-dep" }, cidx),
 -- 4.9 real package beats a provides of the same name
 local locked10 = debindex.closure({ "realapp" }, cidx)
 assert(locked10["foo"] and not locked10["foov"], "real beats provides")
+
+-- 4.10 <= is at-or-below per policy §7.1 (ktest-dep 0.5 satisfies <= 0.5)
+assert(debindex.closure({ "lteapp" }, cidx)["ktest-dep"], "<= boundary satisfies")
+-- 4.11 legacy > is accepted: 0.5 is at-or-above 0.1
+assert(debindex.closure({ "gtapp" }, cidx)["ktest-dep"], "legacy > satisfied")
+-- 4.12 <= still constrains: 0.5 violates <= 0.4 -> loud error naming the dep
+local okLTE, errLTE = pcall(debindex.closure, { "ltefail" }, cidx)
+assert(not okLTE and tostring(errLTE):find("ktest-dep", 1, true),
+    "<= violated: " .. tostring(errLTE))
+-- 4.13 legacy > still constrains: 0.5 is NOT at-or-above 0.6 -> loud error
+local okGT, errGT = pcall(debindex.closure, { "gtfail" }, cidx)
+assert(not okGT and tostring(errGT):find("ktest-dep", 1, true),
+    "> violated: " .. tostring(errGT))
 
 -- ====== 5. integration: lockfile.lua main mode against a synthetic deb
 -- index. Scratch files live in cwd (same convention as test-lock.lua);

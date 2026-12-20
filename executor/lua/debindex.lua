@@ -170,15 +170,17 @@ end
 -- ====== closure ======
 
 local function op_satisfied(op, ver, have)
-    -- dpkg clause operators: << strictly below, < at-or-below (legacy),
-    -- <= strictly below, = equal, >= at-or-above, >> strictly above.
+    -- dpkg clause operators (policy §7.1): << strictly below, >> strictly
+    -- above, = equal, >= at-or-above, <= at-or-below; the deprecated
+    -- single-char < > are earlier/later-or-equal (<= and >=).
     local c = M.compare(have, ver)
     if op == "<<" then return c < 0 end
     if op == "<" then return c <= 0 end
-    if op == "<=" then return c < 0 end
+    if op == "<=" then return c <= 0 end
     if op == "=" then return c == 0 end
     if op == ">=" then return c >= 0 end
     if op == ">>" then return c > 0 end
+    if op == ">" then return c >= 0 end
     error("unknown version operator " .. tostring(op), 0)
 end
 
