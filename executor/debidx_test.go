@@ -386,3 +386,23 @@ func TestFetchUnpackDebTmpLeak(t *testing.T) {
 		}
 	}
 }
+
+// TestParseArSizeCap: a corrupt/hostile ar header claiming a size beyond
+// the cap — or negative — must die with a clean "out of range" error
+// instead of a giant allocation or a makeslice panic.
+func TestParseArSizeCap(t *testing.T) {
+	arHeader := func(size string) string {
+		return fmt.Sprintf("%-16s%-12s%-6s%-6s%-8s%-10s`\n",
+			"debian-binary", "0", "0", "0", "100644", size)
+	}
+	for _, tc := range []struct{ size, want string }{
+		{"9999999999", "out of range"}, // > 1 GiB cap
+		{"-5", "out of range"},         // negative: make([]byte, -5) would panic
+	} {
+		buf := []byte("!<arch>\n" + arHeader(tc.size))
+		_, err := parseAr(bytes.NewReader(buf))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("size %q: want error %q, got %v", tc.size, tc.want, err)
+		}
+	}
+}

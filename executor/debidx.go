@@ -171,6 +171,11 @@ type arEntry struct {
 	body []byte
 }
 
+// maxArEntrySize: the largest .deb member we'll buffer — real members are
+// well under 500 MB; a corrupt/hostile header claiming more (or a negative
+// size that would panic make([]byte)) dies here instead.
+const maxArEntrySize = 1 << 30
+
 // parseAr reads an ar archive (the .deb container): the "!<arch>\n" magic
 // then 60-byte fixed headers — name(16) date(12) uid(6) gid(6) mode(8)
 // size(10) magic(2 = "`\n") — payloads followed by one alignment pad byte
@@ -197,6 +202,9 @@ func parseAr(r io.Reader) ([]arEntry, error) {
 		size, err := parseArInt(hdr[48:58])
 		if err != nil {
 			return nil, fmt.Errorf("ar: member %s: %w", name, err)
+		}
+		if size < 0 || size > maxArEntrySize {
+			return nil, fmt.Errorf("ar: member %s: size %d out of range (cap %d)", name, size, maxArEntrySize)
 		}
 		if string(hdr[58:60]) != "`\n" {
 			return nil, fmt.Errorf("ar: member %s: bad header magic", name)
