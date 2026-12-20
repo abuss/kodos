@@ -68,64 +68,101 @@ func gunzipTo(r io.Reader, dst string) error {
 	return f.Close()
 }
 
-// fetchUnpackDeb: the pin's Filename+Checksum are the contract — one URL
-// off the mirror, download sha256-verified BEFORE any store mutation, and
-// a mismatch or 404 fails closed naming name, version and the URL (the
-// verify-then-mutate ordering of fetchUnpackArch). The epoch filename's
-// raw ':' stays raw — legal in URL paths, no re-encoding.
+// debSnapshotBase is the snapshot.debian.org archive root — the replay rung
+// for pins a rolling mirror has rotated out of pool/. Overridable in tests
+// (same precedent as archArchiveBase).
+var debSnapshotBase = "https://snapshot.debian.org/archive/debian"
+
+// debSnapshotURL builds the snapshot.debian.org rung for a lock-pinned
+// file: the lock's archive date becomes a YYYYMMDDT000000Z directory.
+// Unparseable or empty dates yield no rung (ok=false) — defensive; the lock
+// loader validates archive_date, so a bad date means live-only.
+func debSnapshotURL(replayDate, filename string) (string, bool) {
+	d, err := time.Parse("2006-01-02", replayDate)
+	if err != nil {
+		return "", false
+	}
+	return fmt.Sprintf("%s/%s/%s", strings.TrimRight(debSnapshotBase, "/"),
+		d.Format("20060102T150405Z"), filename), true
+}
+
+// fetchUnpackDeb: the pin's Filename+Checksum are the contract — candidate
+// rungs, live mirror first, then (only when the lock carries a replay date)
+// the snapshot.debian.org rung for that date. The download is sha256-verified
+// BEFORE any store mutation; a checksum mismatch is a hard failure (wrong
+// bytes never fall through to another source); a non-200 (rotated-out pin,
+// snapshot throttle) moves to the next rung; the final error names name,
+// version and every tried URL. The epoch filename's raw ':' stays raw —
+// legal in URL paths, no re-encoding.
 func (e *executor) fetchUnpackDeb(name, version string) error {
 	pin, ok := e.meta.Packages[name]
 	if !ok || pin.Filename == "" || pin.Checksum == "" {
 		return fmt.Errorf("deb fetch %s-%s: no filename/checksum pin", name, version)
 	}
-	url := strings.TrimSuffix(e.mirror, "/") + "/" + pin.Filename
+	urls := []string{strings.TrimSuffix(e.mirror, "/") + "/" + pin.Filename}
+	if e.replayDate != "" {
+		if u, ok := debSnapshotURL(e.replayDate, pin.Filename); ok {
+			urls = append(urls, u)
+		}
+	}
 	client := httpsClient(pkgFetchTimeout())
-	resp, err := getRetry(client, url)
-	if err != nil {
-		return fmt.Errorf("deb fetch %s-%s: %s: %w", name, version, url, err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
-		return fmt.Errorf("deb fetch %s-%s: %s: HTTP %d", name, version, url, resp.StatusCode)
-	}
-	os.MkdirAll(e.s.cache(), 0o755)
+	// One deterministic scratch path for every rung; the single deferred
+	// remove covers this and every future error path structurally (the
+	// rf.Open path once leaked — Review Minor).
 	tmp := filepath.Join(e.s.cache(), name+"-"+version+".deb.kodos-tmp")
-	f, err := os.Create(tmp)
-	if err != nil {
+	defer os.Remove(tmp)
+	var lastErr error
+	var tried []string
+	for _, url := range urls {
+		tried = append(tried, url)
+		// one retry per URL for transport flakes only; a 404 stays loud.
+		resp, err := getRetry(client, url)
+		if err != nil {
+			lastErr = fmt.Errorf("%s: %w", url, err)
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			lastErr = fmt.Errorf("%s: HTTP %d", url, resp.StatusCode)
+			continue
+		}
+		os.MkdirAll(e.s.cache(), 0o755)
+		f, err := os.Create(tmp)
+		if err != nil {
+			resp.Body.Close()
+			return err
+		}
+		_, err = io.Copy(f, resp.Body)
 		resp.Body.Close()
-		return err
+		f.Close()
+		if err != nil {
+			lastErr = fmt.Errorf("%s: download: %w", url, err)
+			continue
+		}
+		if err := verifySha256(tmp, pin.Checksum); err != nil {
+			// wrong bytes never fall through to another source
+			return fmt.Errorf("deb fetch %s-%s: %w", name, version, err)
+		}
+		dst := filepath.Join(e.s.store(), name, version)
+		os.RemoveAll(dst) // re-runs must not inherit half-extracted state
+		if err := os.MkdirAll(dst, 0o755); err != nil {
+			return err
+		}
+		rf, err := os.Open(tmp)
+		if err != nil {
+			return err
+		}
+		err = unpackDebStream(rf, dst, name)
+		rf.Close()
+		if err != nil {
+			// never leave a half-extracted entry warm: the next apply
+			// must re-fetch, not stamp a truncated tree (same rule as arch, M4).
+			os.RemoveAll(dst)
+			return err
+		}
+		return nil
 	}
-	_, err = io.Copy(f, resp.Body)
-	resp.Body.Close()
-	f.Close()
-	if err != nil {
-		os.Remove(tmp)
-		return fmt.Errorf("deb fetch %s-%s: %s: download: %w", name, version, url, err)
-	}
-	if err := verifySha256(tmp, pin.Checksum); err != nil {
-		os.Remove(tmp)
-		return fmt.Errorf("deb fetch %s-%s: %w", name, version, err)
-	}
-	dst := filepath.Join(e.s.store(), name, version)
-	os.RemoveAll(dst) // re-runs must not inherit half-extracted state
-	if err := os.MkdirAll(dst, 0o755); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	rf, err := os.Open(tmp)
-	if err != nil {
-		return err
-	}
-	err = unpackDebStream(rf, dst, name)
-	rf.Close()
-	os.Remove(tmp)
-	if err != nil {
-		// never leave a half-extracted entry warm: the next apply
-		// must re-fetch, not stamp a truncated tree (same rule as arch, M4).
-		os.RemoveAll(dst)
-		return err
-	}
-	return nil
+	return fmt.Errorf("deb fetch %s-%s: %w (tried: %s)", name, version, lastErr, strings.Join(tried, ", "))
 }
 
 // arEntry is one ar member: name + raw payload bytes.

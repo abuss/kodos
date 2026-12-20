@@ -969,6 +969,11 @@ func (e *executor) fetchUnpackArch(name, version string) error {
 		}
 	}
 	client := httpsClient(pkgFetchTimeout())
+	// One deterministic scratch path for every rung; the single deferred
+	// remove covers this and every future error path structurally (the
+	// rf.Open path once leaked — same fix as fetchUnpackDeb).
+	tmp := filepath.Join(e.s.cache(), name+"-"+version+".pkg.tar.zst.kodos-tmp")
+	defer os.Remove(tmp)
 	var lastErr error
 	var tried []string
 	for _, url := range urls {
@@ -988,7 +993,6 @@ func (e *executor) fetchUnpackArch(name, version string) error {
 			continue
 		}
 		os.MkdirAll(e.s.cache(), 0o755)
-		tmp := filepath.Join(e.s.cache(), name+"-"+version+".pkg.tar.zst.kodos-tmp")
 		f, err := os.Create(tmp)
 		if err != nil {
 			resp.Body.Close()
@@ -998,18 +1002,15 @@ func (e *executor) fetchUnpackArch(name, version string) error {
 		resp.Body.Close()
 		f.Close()
 		if err != nil {
-			os.Remove(tmp)
 			lastErr = fmt.Errorf("%s: download: %w", url, err)
 			continue
 		}
 		if err := verifySha256(tmp, pin.Checksum); err != nil {
-			os.Remove(tmp)
 			return fmt.Errorf("arch fetch %s-%s: %w", name, version, err)
 		}
 		dst := filepath.Join(e.s.store(), name, version)
 		os.RemoveAll(dst)
 		if err := os.MkdirAll(dst, 0o755); err != nil {
-			os.Remove(tmp)
 			return err
 		}
 		rf, err := os.Open(tmp)
@@ -1018,7 +1019,6 @@ func (e *executor) fetchUnpackArch(name, version string) error {
 		}
 		err = unpackArchStream(rf, dst, name)
 		rf.Close()
-		os.Remove(tmp)
 		if err != nil {
 			// never leave a half-extracted entry warm: the next apply
 			// must re-fetch, not stamp a truncated tree (M4).
