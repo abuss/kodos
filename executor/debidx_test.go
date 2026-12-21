@@ -250,6 +250,64 @@ func TestFetchUnpackDebNoFilename(t *testing.T) {
 	}
 }
 
+// TestUnpackDebStreamRootDirEntry: real Debian packages built with GNU tar
+// carry a "./" root directory entry at the head of data.tar (field-verified
+// 2026-12-20: base-passwd 3.6.7 and jq 1.7.1-6+deb13u3 both ship one, and
+// both died on the walker's prefix check). The walker must accept the root
+// entry as the target root — the caller creates dst before unpacking — the
+// synthetic fixtures never carried one, which is why the bug shipped.
+func TestUnpackDebStreamRootDirEntry(t *testing.T) {
+	var data bytes.Buffer
+	tw := tar.NewWriter(&data)
+	if err := tw.WriteHeader(&tar.Header{Name: "./", Typeflag: tar.TypeDir, Mode: 0o755}); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("hello-deb\n")
+	if err := tw.WriteHeader(&tar.Header{Name: "etc/hello", Mode: 0o644, Size: int64(len(body))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var comp bytes.Buffer
+	zw := gzip.NewWriter(&comp)
+	if _, err := zw.Write(data.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	zw.Close()
+	var ctl bytes.Buffer
+	cw := gzip.NewWriter(&ctl)
+	if _, err := cw.Write([]byte("stub")); err != nil {
+		t.Fatal(err)
+	}
+	cw.Close()
+
+	var ar bytes.Buffer
+	ar.WriteString("!<arch>\n")
+	add := func(name string, payload []byte) {
+		fmt.Fprintf(&ar, "%-16s%-12s%-6s%-6s%-8s%-10d`\n", name, "D", "0", "0", "0", len(payload))
+		ar.Write(payload)
+		if len(payload)%2 == 1 {
+			ar.WriteByte('\n') // 2-byte alignment padding
+		}
+	}
+	add("debian-binary", []byte("2.0\n"))
+	add("control.tar.gz", ctl.Bytes())
+	add("data.tar.gz", comp.Bytes())
+
+	dst := t.TempDir()
+	if err := unpackDebStream(bytes.NewReader(ar.Bytes()), dst, "rootdir-test"); err != nil {
+		t.Fatalf("unpack with a GNU-tar ./ root entry: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dst, "etc", "hello"))
+	if err != nil || string(got) != "hello-deb\n" {
+		t.Fatalf("etc/hello = %q, %v", got, err)
+	}
+}
+
 // TestInstallPackagesDeb: the deb install branch treats the pins as the
 // resolved set (debindex closure is authoritative) and fetches through
 // fetchUnpackDeb into the store.

@@ -1072,6 +1072,15 @@ func unpackTarStream(r io.Reader, dst, name string) error {
 			return err
 		}
 		p := filepath.Join(dst, hdr.Name)
+		if p == dst {
+			// GNU tar ships a "./" root directory entry and real debs carry
+			// one (base-passwd 3.6.7 and jq 1.7.1-6+deb13u3, field VM
+			// 2026-12-20). dst already exists — callers MkdirAll before
+			// unpacking — and a package's root mode must not stomp the
+			// store root's mode, so skip the entry. Names resolving
+			// outside dst still fail closed below.
+			continue
+		}
 		if !strings.HasPrefix(p, dst+string(os.PathSeparator)) {
 			return fmt.Errorf("unsafe path in %s: %s", name, hdr.Name)
 		}
