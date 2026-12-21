@@ -311,3 +311,98 @@ func TestCmdExecDebSourcesList(t *testing.T) {
 		t.Fatalf("sources.list: %v %q", err, b)
 	}
 }
+
+// TestDebSnapshotURL: the snapshot rung is derived from the lock's archive
+// date — YYYY-MM-DD becomes a YYYYMMDDT000000Z directory under the
+// test-overridable debSnapshotBase. Unparseable or empty dates yield no
+// rung (the live mirror stays the only source).
+func TestDebSnapshotURL(t *testing.T) {
+	old := debSnapshotBase
+	debSnapshotBase = "https://snapshot.test/archive/debian"
+	t.Cleanup(func() { debSnapshotBase = old })
+
+	got, ok := debSnapshotURL("2026-06-15", "pool/main/k/kodos_1.0_amd64.deb")
+	want := "https://snapshot.test/archive/debian/20260615T000000Z/pool/main/k/kodos_1.0_amd64.deb"
+	if !ok || got != want {
+		t.Fatalf("debSnapshotURL = %q, %v; want %q, true", got, ok, want)
+	}
+	if _, ok := debSnapshotURL("not-a-date", "x.deb"); ok {
+		t.Error("unparseable date must yield no rung")
+	}
+	if _, ok := debSnapshotURL("", "x.deb"); ok {
+		t.Error("empty date must yield no rung")
+	}
+}
+
+// TestFetchUnpackDebTmpLeak: a checksum-valid but corrupt .deb (bad ar
+// magic) must fail unpack leaving NO .kodos-tmp scratch behind — the
+// structural os.Remove defer has to cover every error path, including the
+// rf.Open one that predates the manual-remove discipline.
+func TestFetchUnpackDebTmpLeak(t *testing.T) {
+	body := []byte("not an ar archive — but the pin's checksum matches it\n")
+	sum := sha256.Sum256(body)
+	const poolPath = "pool/main/k/ktest-leak_1.0_amd64.deb"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/debian/"+poolPath {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write(body)
+	}))
+	defer srv.Close()
+	root := t.TempDir()
+	e := &executor{s: &system{chroot: root}, arch: "amd64",
+		meta: &metadata{Distro: "deb", Generation: 0, Packages: map[string]pkgPin{
+			"ktest-leak": {Version: "1.0", Checksum: hex.EncodeToString(sum[:]), Filename: poolPath},
+		}}}
+	e.mirror = srv.URL + "/debian"
+	if err := e.fetchUnpackDeb("ktest-leak", "1.0"); err == nil {
+		t.Fatal("corrupt .deb must fail fetch/unpack")
+	}
+	ents, rerr := os.ReadDir(e.s.cache())
+	if rerr != nil {
+		t.Fatalf("cache dir: %v", rerr)
+	}
+	for _, ent := range ents {
+		if strings.HasSuffix(ent.Name(), ".kodos-tmp") {
+			t.Errorf("scratch file left behind: %s", ent.Name())
+		}
+	}
+
+	// checksum mismatch: hard fail, tmp gone
+	pin := e.meta.Packages["ktest-leak"]
+	pin.Checksum = strings.Repeat("0", 64)
+	e.meta.Packages["ktest-leak"] = pin
+	if err := e.fetchUnpackDeb("ktest-leak", "1.0"); err == nil {
+		t.Fatal("want checksum hard fail")
+	}
+	ents, rerr = os.ReadDir(e.s.cache())
+	if rerr != nil {
+		t.Fatalf("cache dir: %v", rerr)
+	}
+	for _, ent := range ents {
+		if strings.HasSuffix(ent.Name(), ".kodos-tmp") {
+			t.Errorf("scratch file left behind: %s", ent.Name())
+		}
+	}
+}
+
+// TestParseArSizeCap: a corrupt/hostile ar header claiming a size beyond
+// the cap — or negative — must die with a clean "out of range" error
+// instead of a giant allocation or a makeslice panic.
+func TestParseArSizeCap(t *testing.T) {
+	arHeader := func(size string) string {
+		return fmt.Sprintf("%-16s%-12s%-6s%-6s%-8s%-10s`\n",
+			"debian-binary", "0", "0", "0", "100644", size)
+	}
+	for _, tc := range []struct{ size, want string }{
+		{"9999999999", "out of range"}, // > 1 GiB cap
+		{"-5", "out of range"},         // negative: make([]byte, -5) would panic
+	} {
+		buf := []byte("!<arch>\n" + arHeader(tc.size))
+		_, err := parseAr(bytes.NewReader(buf))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("size %q: want error %q, got %v", tc.size, tc.want, err)
+		}
+	}
+}

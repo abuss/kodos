@@ -170,15 +170,17 @@ end
 -- ====== closure ======
 
 local function op_satisfied(op, ver, have)
-    -- dpkg clause operators: << strictly below, < at-or-below (legacy),
-    -- <= strictly below, = equal, >= at-or-above, >> strictly above.
+    -- dpkg clause operators (policy §7.1): << strictly below, >> strictly
+    -- above, = equal, >= at-or-above, <= at-or-below; the deprecated
+    -- single-char < > are earlier/later-or-equal (<= and >=).
     local c = M.compare(have, ver)
     if op == "<<" then return c < 0 end
     if op == "<" then return c <= 0 end
-    if op == "<=" then return c < 0 end
+    if op == "<=" then return c <= 0 end
     if op == "=" then return c == 0 end
     if op == ">=" then return c >= 0 end
     if op == ">>" then return c > 0 end
+    if op == ">" then return c >= 0 end
     error("unknown version operator " .. tostring(op), 0)
 end
 
@@ -187,6 +189,25 @@ local function ops_ok(ops, have)
         if not op_satisfied(o.op, o.ver, have) then return false end
     end
     return true
+end
+
+-- clause_hits(aname, aops, target, tver): does a Conflicts/Breaks clause
+-- (name + ops) fire against target (an index record) at version tver — by
+-- real name or by a virtual name it provides? Policy §7.5: an UNVERSIONED
+-- clause fires against any provider; a VERSIONED clause fires only against
+-- a versioned provides entry satisfying it (a bare provides never violates
+-- a versioned Conflicts/Breaks).
+local function clause_hits(aname, aops, target, tver)
+    if aname == target.name and ops_ok(aops, tver) then return true end
+    for _, g in ipairs(target.provides) do
+        for _, palt in ipairs(g) do
+            if palt.name == aname then
+                if #aops == 0 then return true end
+                if palt.ops[1] and ops_ok(aops, palt.ops[1].ver) then return true end
+            end
+        end
+    end
+    return false
 end
 
 local function alt_str(alt)
@@ -277,23 +298,23 @@ function M.closure(requests, index)
         for lname, lrec in pairs(index) do
             if lname ~= name and locked[lname] then
                 for _, field in ipairs({ "conflicts", "breaks" }) do
+                    -- forward: lrec's clauses vs the NEW package (real name
+                    -- or a virtual it provides)
                     for _, group in ipairs(lrec[field]) do
                         for _, alt in ipairs(group) do
-                            if alt.name == name
-                                and ops_ok(alt.ops, rec.version) then
+                            if clause_hits(alt.name, alt.ops, rec, rec.version) then
                                 error(lname .. " conflicts with " .. name, 0)
                             end
                         end
                     end
+                    -- reverse: rec's clauses vs already-locked packages
                     for _, group in ipairs(rec[field]) do
                         for _, alt in ipairs(group) do
-                            -- version constraints apply: rec's "Breaks:
-                            -- X (<< 2)" only conflicts when the LOCKED X
-                            -- version matches (dpkg checks both directions;
-                            -- the forward arm above uses rec.version)
-                            if alt.name ~= name and locked[alt.name]
-                                and ops_ok(alt.ops, locked[alt.name].version) then
-                                error(name .. " conflicts with " .. alt.name, 0)
+                            for oln, orec in pairs(index) do
+                                if oln ~= name and locked[oln]
+                                    and clause_hits(alt.name, alt.ops, orec, orec.version) then
+                                    error(name .. " conflicts with " .. oln, 0)
+                                end
                             end
                         end
                     end

@@ -149,6 +149,40 @@ local CT = ""
         "sha-foov", "Provides: foo (= 2.0)")
     .. stanza("realapp", "1.0", "pool/main/r/realapp/realapp_1.0_amd64.deb",
         "sha-realapp", "Depends: foo")
+    -- operator table (policy §7.1): <= at-or-below, legacy > at-or-above.
+    -- ktest-dep is 0.5: satisfies <= 0.5 (boundary) and > 0.1, violates
+    -- <= 0.4 and > 0.6.
+    .. stanza("lteapp", "1.0", "pool/l/lteapp/lteapp_1.0_amd64.deb", "sha-lteapp",
+        "Depends: ktest-dep (<= 0.5)")
+    .. stanza("gtapp", "1.0", "pool/g/gtapp/gtapp_1.0_amd64.deb", "sha-gtapp",
+        "Depends: ktest-dep (> 0.1)")
+    .. stanza("ltefail", "1.0", "pool/l/ltefail/ltefail_1.0_amd64.deb", "sha-ltefail",
+        "Depends: ktest-dep (<= 0.4)")
+    .. stanza("gtfail", "1.0", "pool/g/gtfail/gtfail_1.0_amd64.deb", "sha-gtfail",
+        "Depends: ktest-dep (> 0.6)")
+    -- conflicts/breaks through Provides (policy §7.5): an unversioned clause
+    -- fires against any provider; a versioned clause fires only against a
+    -- versioned provides entry satisfying it; a bare provides never violates
+    -- a versioned clause. §7.4: conflicting with a virtual you provide is
+    -- not a conflict.
+    .. stanza("cf-virt", "1.0", "pool/c/cf-virt/cf-virt_1.0_amd64.deb", "sha-cfvirt",
+        "Conflicts: virtfacility")
+    .. stanza("vp-ver", "1.0", "pool/v/vp-ver/vp-ver_1.0_amd64.deb", "sha-vpver",
+        "Provides: virtfacility (= 1.0)")
+    .. stanza("cf-lo", "1.0", "pool/c/cf-lo/cf-lo_1.0_amd64.deb", "sha-cflo",
+        "Conflicts: lowver (<< 0.5)")
+    .. stanza("vp-hi", "1.0", "pool/v/vp-hi/vp-hi_1.0_amd64.deb", "sha-vphi",
+        "Provides: lowver (= 1.0)")
+    .. stanza("cf-bare", "1.0", "pool/c/cf-bare/cf-bare_1.0_amd64.deb", "sha-cfbare",
+        "Conflicts: barething (>> 0.1)")
+    .. stanza("bp-bare", "1.0", "pool/b/bp-bare/bp-bare_1.0_amd64.deb", "sha-bpbare",
+        "Provides: barething")
+    .. stanza("selfvirt", "1.0", "pool/s/selfvirt/selfvirt_1.0_amd64.deb", "sha-selfvirt",
+        "Provides: selfthing\nConflicts: selfthing")
+    .. stanza("cf-ge", "1.0", "pool/c/cf-ge/cf-ge_1.0_amd64.deb", "sha-cfge",
+        "Conflicts: hitver (>= 1.0)")
+    .. stanza("vp-hit", "1.0", "pool/v/vp-hit/vp-hit_1.0_amd64.deb", "sha-vphit",
+        "Provides: hitver (= 2.0)")
 
 local cidx = debindex.parse(CT)
 
@@ -218,6 +252,39 @@ assert(not pcall(debindex.closure, { "breaksat", "ktest-dep" }, cidx),
 -- 4.9 real package beats a provides of the same name
 local locked10 = debindex.closure({ "realapp" }, cidx)
 assert(locked10["foo"] and not locked10["foov"], "real beats provides")
+
+-- 4.10 <= is at-or-below per policy §7.1 (ktest-dep 0.5 satisfies <= 0.5)
+assert(debindex.closure({ "lteapp" }, cidx)["ktest-dep"], "<= boundary satisfies")
+-- 4.11 legacy > is accepted: 0.5 is at-or-above 0.1
+assert(debindex.closure({ "gtapp" }, cidx)["ktest-dep"], "legacy > satisfied")
+-- 4.12 <= still constrains: 0.5 violates <= 0.4 -> loud error naming the dep
+local okLTE, errLTE = pcall(debindex.closure, { "ltefail" }, cidx)
+assert(not okLTE and tostring(errLTE):find("ktest-dep", 1, true),
+    "<= violated: " .. tostring(errLTE))
+-- 4.13 legacy > still constrains: 0.5 is NOT at-or-above 0.6 -> loud error
+local okGT, errGT = pcall(debindex.closure, { "gtfail" }, cidx)
+assert(not okGT and tostring(errGT):find("ktest-dep", 1, true),
+    "> violated: " .. tostring(errGT))
+
+-- 4.14 unversioned Conflicts fires against a versioned provides — both
+-- orders, error naming the two REAL packages
+local function clashErr(a, b)
+    local ok1, e1 = pcall(debindex.closure, { a, b }, cidx)
+    local ok2, e2 = pcall(debindex.closure, { b, a }, cidx)
+    assert(not ok1 and tostring(e1):find(a, 1, true) and tostring(e1):find(b, 1, true),
+        a .. " x " .. b .. " order 1: " .. tostring(e1))
+    assert(not ok2 and tostring(e2):find(a, 1, true) and tostring(e2):find(b, 1, true),
+        a .. " x " .. b .. " order 2: " .. tostring(e2))
+end
+clashErr("cf-virt", "vp-ver")
+-- 4.15 versioned clause, providing version doesn't satisfy -> co-installable
+assert(debindex.closure({ "cf-lo", "vp-hi" }, cidx)["cf-lo"], "non-matching provides version")
+-- 4.16 bare provides + versioned clause -> NO fire (policy §7.5)
+assert(debindex.closure({ "cf-bare", "bp-bare" }, cidx)["cf-bare"], "bare provides vs versioned clause")
+-- 4.17 §7.4 self/virtual exception: conflicting with a virtual you provide
+assert(debindex.closure({ "selfvirt" }, cidx)["selfvirt"], "self virtual exception")
+-- 4.18 versioned clause satisfied by the providing version -> fires
+clashErr("cf-ge", "vp-hit")
 
 -- ====== 5. integration: lockfile.lua main mode against a synthetic deb
 -- index. Scratch files live in cwd (same convention as test-lock.lua);

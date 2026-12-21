@@ -193,8 +193,9 @@ SHA256: %s
 // user_test.go's shims). blkid answers the UUID/TYPE queries the mount,
 // fstab and bootloader paths make. Returns the root+config of a completed
 // apply #1 (live resolve: one index fetch, one pool fetch per closure
-// member) and the counters.
-func debApplySetup(t *testing.T) (root, cfgPath string, dists, pool *atomic.Int64) {
+// member), the counters, and poolBytes (the live mux's pin->bytes table —
+// tests mutate it to simulate mirror rotation).
+func debApplySetup(t *testing.T) (root, cfgPath string, dists, pool *atomic.Int64, poolBytes map[string][]byte) {
 	t.Helper()
 
 	// Every install-set name must resolve (the closure is fatal on a miss):
@@ -205,7 +206,7 @@ func debApplySetup(t *testing.T) (root, cfgPath string, dists, pool *atomic.Int6
 	names := []string{"apt", "systemd", "tzdata", "linux-image-amd64",
 		"firmware-linux", "grub-efi-amd64", "efibootmgr", "locales", "ktest-app"}
 	var sb strings.Builder
-	poolBytes := map[string][]byte{}
+	poolBytes = map[string][]byte{}
 	for _, name := range names {
 		fixture := makeDebFixture(t, "gz")
 		if name == "ktest-app" {
@@ -280,7 +281,7 @@ func debApplySetup(t *testing.T) (root, cfgPath string, dists, pool *atomic.Int6
 	if got := poolN.Load(); got != int64(len(names)) {
 		t.Errorf("apply #1 pool fetches = %d, want %d", got, len(names))
 	}
-	return root, cfgPath, &distsN, &poolN
+	return root, cfgPath, &distsN, &poolN, poolBytes
 }
 
 // TestDebApplyConsumesLock: the PR-2 acceptance proof — a deb generation
@@ -292,7 +293,7 @@ func debApplySetup(t *testing.T) (root, cfgPath string, dists, pool *atomic.Int6
 // lock's deployment shape. A warm store would skip every fetch (#34's
 // re-fetch-just-the-missing), hiding the pin path entirely.
 func TestDebApplyConsumesLock(t *testing.T) {
-	root, cfgPath, dists, pool := debApplySetup(t)
+	root, cfgPath, dists, pool, _ := debApplySetup(t)
 
 	if err := cmdLock([]string{"record", "-root", root, cfgPath}); err != nil {
 		t.Fatalf("record: %v", err)
@@ -368,7 +369,7 @@ func TestDebApplyConsumesLock(t *testing.T) {
 // config drift dies in the gate BEFORE staging; a pin without a filename
 // dies at fetch time AFTER the generation is staged.
 func TestDebApplyLockFailureModes(t *testing.T) {
-	root, cfgPath, _, _ := debApplySetup(t)
+	root, cfgPath, _, _, _ := debApplySetup(t)
 	if err := cmdLock([]string{"record", "-root", root, cfgPath}); err != nil {
 		t.Fatalf("record: %v", err)
 	}
@@ -416,5 +417,112 @@ func TestDebApplyLockFailureModes(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root3, "kod/actions", "generation-0.json")); err != nil {
 		t.Errorf("missing-pin apply must stage the generation before exec fails: %v", err)
+	}
+}
+
+// TestDebReplayFromSnapshot: the PR-3 acceptance proof — a recorded lock
+// whose pins have been rotated out of the live mirror replays through the
+// snapshot.debian.org rung: apply #2's live rung 404s on every pin, the
+// snapshot rung (second httptest server, debSnapshotBase swapped) serves
+// the bytes, checksums verify, and the cold root installs. Hermetic: never
+// touches snapshot.debian.org.
+func TestDebReplayFromSnapshot(t *testing.T) {
+	root, cfgPath, dists, pool, poolBytes := debApplySetup(t)
+
+	if err := cmdLock([]string{"record", "-root", root, cfgPath}); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+	lf, err := tryLoadLock(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lf.ArchiveDate == "" {
+		t.Fatal("record stamped no archive_date — the snapshot rung would stay inert")
+	}
+	lockB, err := os.ReadFile(lockPathFor(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	coldRoot := func() string {
+		r := t.TempDir()
+		if err := os.MkdirAll(filepath.Dir(lockPathFor(r)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(lockPathFor(r), lockB, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+
+	// Simulate mirror rotation: the snapshot rung needs the bytes, so copy
+	// them out first, then drop every pin from the live mux.
+	snapBytes := make(map[string][]byte, len(poolBytes))
+	for k, v := range poolBytes {
+		snapBytes[strings.TrimPrefix(k, "/debian/")] = v
+		delete(poolBytes, k)
+	}
+	var snapN atomic.Int64
+	snapSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		snapN.Add(1)
+		// r.URL.Path = /archive/debian/<ts>/<pool path>; the fake archive
+		// serves any timestamp (the ts format itself is pinned by
+		// TestDebSnapshotURL).
+		_, poolPath, found := strings.Cut(strings.TrimPrefix(r.URL.Path, "/archive/debian/"), "/")
+		b, ok := snapBytes[poolPath]
+		if !found || !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write(b)
+	}))
+	t.Cleanup(snapSrv.Close)
+	oldBase := debSnapshotBase
+	debSnapshotBase = snapSrv.URL + "/archive/debian"
+	t.Cleanup(func() { debSnapshotBase = oldBase })
+
+	// Cold root carrying only the recorded lock — the deployment shape.
+	root2 := coldRoot()
+
+	distsBefore, poolBefore := dists.Load(), pool.Load()
+	if err := apply(applyOpts{config: cfgPath, root: root2, inplace: true}); err != nil {
+		t.Fatalf("apply #2 (replay): %v", err)
+	}
+	if got := dists.Load(); got != distsBefore {
+		t.Errorf("replay fetched indexes: dists %d -> %d, want unchanged", distsBefore, got)
+	}
+	// Every pin: one live 404 (rotated out), then the snapshot rung serves it.
+	if got, want := pool.Load()-poolBefore, int64(len(lf.Packages)); got != want {
+		t.Errorf("live pool probes = %d, want %d (404s, one per pin)", got, want)
+	}
+	if got, want := snapN.Load(), int64(len(lf.Packages)); got != want {
+		t.Errorf("snapshot fetches = %d, want %d", got, want)
+	}
+	// The snapshot bytes actually landed in the store (ktest-app's usr file).
+	if _, err := os.Stat(filepath.Join(root2, "kod/store/ktest-app/1.0/usr/share/debtest-marker")); err != nil {
+		t.Errorf("replayed store content missing: %v", err)
+	}
+
+	// (b) snapshot serves wrong bytes: the pin's checksum must hard-fail —
+	// never fall through, never stamp.
+	badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("wrong bytes"))
+	}))
+	t.Cleanup(badSrv.Close)
+	debSnapshotBase = badSrv.URL
+	if err := apply(applyOpts{config: cfgPath, root: coldRoot(), inplace: true}); err == nil ||
+		!strings.Contains(err.Error(), "deb fetch") ||
+		!strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("wrong-bytes snapshot: want checksum hard fail, got %v", err)
+	}
+
+	// (c) both rungs 404: fail closed naming every tried URL.
+	nfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(nfSrv.Close)
+	debSnapshotBase = nfSrv.URL
+	if err := apply(applyOpts{config: cfgPath, root: coldRoot(), inplace: true}); err == nil ||
+		!strings.Contains(err.Error(), "tried") {
+		t.Fatalf("double-404: want fail-closed 'tried' error, got %v", err)
 	}
 }
