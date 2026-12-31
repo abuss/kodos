@@ -331,6 +331,32 @@ func TestLockRecordRejectsNonArch(t *testing.T) {
 	}
 }
 
+// TestDebInstallSetCoversBootEssentials guards the packages that make a
+// Debian generation runnable: usrmerge links, /bin/sh, and /sbin/init.
+func TestDebInstallSetCoversBootEssentials(t *testing.T) {
+	dir := t.TempDir()
+	cfg := writeCfg(t, dir, "config.lua", debConfigLua)
+	out, err := runLuaScript("lockfile.lua", []string{"--install-set", "--", cfg}, dir)
+	if err != nil {
+		t.Fatalf("install-set: %v\n%s", err, out)
+	}
+	var got struct {
+		Requested []string `json:"requested"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("decode install-set: %v\n%s", err, out)
+	}
+	seen := map[string]bool{}
+	for _, name := range got.Requested {
+		seen[name] = true
+	}
+	for _, name := range []string{"base-files", "dash", "systemd-sysv"} {
+		if !seen[name] {
+			t.Errorf("deb install set missing %s: %v", name, got.Requested)
+		}
+	}
+}
+
 // TestLockRecordDeb: #12 PR 2 — record works for deb with no extra Go code:
 // it copies the stamped generation (pins carry filename) plus the requested
 // names from the lua install-set gate, which deb now passes.
@@ -389,8 +415,9 @@ func TestLockUpdateDeb(t *testing.T) {
 	// every install-set name must resolve (the closure is fatal on a miss):
 	// base + kernel + bootloader + locale sets + the config's own package
 	var sb strings.Builder
-	for _, name := range []string{"apt", "systemd", "tzdata", "linux-image-amd64",
-		"firmware-linux", "grub-efi-amd64", "efibootmgr", "locales", "ktest-app"} {
+	for _, name := range []string{"apt", "base-files", "dash", "systemd", "systemd-sysv", "tzdata",
+		"linux-image-amd64", "firmware-linux", "grub-efi-amd64", "efibootmgr",
+		"locales", "ktest-app"} {
 		sum := sha256.Sum256([]byte(name))
 		fmt.Fprintf(&sb, "Package: %s\nVersion: 1.0\nFilename: pool/main/%s/%s/%s_1.0_amd64.deb\nSHA256: %s\n\n",
 			name, name[:1], name, name, hex.EncodeToString(sum[:]))
@@ -458,8 +485,8 @@ func TestLockUpdateDeb(t *testing.T) {
 	if !seen["apt"] {
 		t.Errorf("requested missing apt: %v", lf.Requested)
 	}
-	if len(lf.Packages) != 9 {
-		t.Errorf("packages = %d, want 9 (closure over the install set)", len(lf.Packages))
+	if len(lf.Packages) != 12 {
+		t.Errorf("packages = %d, want 12 (closure over the install set)", len(lf.Packages))
 	}
 	for n, pin := range lf.Packages {
 		if pin.Filename == "" || pin.Checksum == "" {

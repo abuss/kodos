@@ -1361,15 +1361,19 @@ done
 // entries: /sbin/init and /bin/sh. Missing either means a package post-install
 // hook silently failed to create it (busybox's --install -s creates both).
 // Hard-error here — before activation can ever expose the incomplete tree.
-// arch (usrmerge): bin/sbin are dir links and init is itself a symlink —
+// arch/deb (usrmerge): bin/sbin are dir links and init is itself a symlink —
 // RAW Lstat merely sees a link's existence even when it points OUT of the
 // tree (an absolute /kod-rooted or host-path target); resolve within the
 // tree before judging.
 func checkGenRunnable(genDir string, n int, distro string) error {
 	for _, p := range []string{"sbin/init", "bin/sh"} {
 		target := filepath.Join(genDir, p)
-		if distro == "arch" {
-			target = genTreeResolve(genDir, p)
+		if distro == "arch" || distro == "deb" {
+			var err error
+			target, err = genTreeResolveSafe(genDir, p)
+			if err != nil {
+				return fmt.Errorf("generation %d incomplete: /%s invalid symlink: %w", n, p, err)
+			}
 		}
 		if _, err := os.Lstat(target); err != nil {
 			return fmt.Errorf("generation %d incomplete: /%s missing after hooks"+
@@ -2123,7 +2127,26 @@ func (e *executor) installBootloader(act map[string]any) error {
 	// rooted enters the image; the systemd-content guard below covers
 	// hollowing.
 	var archJobs []kJob
-	if e.meta.Distro == "arch" {
+	if e.meta.Distro == "deb" {
+		// Debian kernel debs ship modules + vmlinuz, but not the initrd.
+		// The package postinst runs depmod and the initramfs-tools kernel
+		// hook; reproduce that required hook explicitly (we do not execute
+		// arbitrary deb maintainer scripts).
+		kernels, _ := filepath.Glob(filepath.Join(gen, "boot", "vmlinuz-*"))
+		for _, kernel := range kernels {
+			kver := strings.TrimPrefix(filepath.Base(kernel), "vmlinuz-")
+			if err := e.genChrootSh("depmod " + shellQuote(kver)); err != nil {
+				return fmt.Errorf("bootloader depmod %s: %w", kver, err)
+			}
+			if err := e.genChrootSh("update-initramfs -c -k " + shellQuote(kver)); err != nil {
+				return fmt.Errorf("bootloader update-initramfs %s: %w", kver, err)
+			}
+			if _, err := os.Stat(filepath.Join(gen, "boot", "initrd.img-"+kver)); err != nil {
+				return fmt.Errorf("bootloader update-initramfs %s wrote no initrd.img-%s", kver, kver)
+			}
+			fmt.Printf("initramfs built: initrd.img-%s (kernel %s)\n", kver, kver)
+		}
+	} else if e.meta.Distro == "arch" {
 		// genTreeResolve: <gen>/lib is an usrmerged dir link; a raw
 		// genDir/lib glob would hit the HOST's /usr/lib/modules instead.
 		archModDirs := archModulesDirs(gen)
@@ -2315,12 +2338,10 @@ func (e *executor) installBootloader(act map[string]any) error {
 	// guard the CURRENT generation's initrd (what was just built); the
 	// arch per-kernel guards already ran in the build loop above.
 	if e.meta.Distro == "deb" {
-		// deb kernels ship a PREBUILT /boot/initrd.img-<abi> inside the
-		// package (no mkinitfs/mkinitcpio run): the sha-gated .deb fetch
-		// is the integrity gate, so existence is the check here. The
-		// busybox skeleton probe is alpine's — a deb initrd carries systemd.
+		// update-initramfs generated this in the loop above; re-check the
+		// exact current-generation image before rendering grub.
 		if _, err := os.Stat(filepath.Join(gen, "boot", "initrd.img-"+kver)); err != nil {
-			return fmt.Errorf("bootloader: no initrd for kernel %s (kernel package missing initrd.img-%s?)", kver, kver)
+			return fmt.Errorf("bootloader: no initrd for kernel %s (update-initramfs failed?)", kver)
 		}
 	} else if e.meta.Distro != "arch" {
 		if _, err := os.Stat(filepath.Join(gen, "boot", "initramfs-"+kver)); err != nil {

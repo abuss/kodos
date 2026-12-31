@@ -108,37 +108,106 @@ func archVmlinuzSource(genDir, kver string) string {
 // silently hit the HOST's paths (the host is an Arch-family system).
 // Bounded walk guards symlink cycles.
 func genTreeResolve(root, rel string) string {
+	resolved, err := genTreeResolveSafe(root, rel)
+	if err != nil {
+		return "" // callers must use the safe form where validation is required
+	}
+	return resolved
+}
+
+func genTreeResolveSafe(root, rel string) (string, error) {
+	if filepath.IsAbs(rel) {
+		return "", fmt.Errorf("absolute generation path %q", rel)
+	}
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	inside := func(path string) bool {
+		r, err := filepath.Rel(root, path)
+		return err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator))
+	}
+
+	const requireDirMarker = "\x00"
+	pending := strings.FieldsFunc(rel, func(r rune) bool { return r == '/' })
+	if strings.HasSuffix(rel, "/") {
+		pending = append(pending, requireDirMarker)
+	}
 	cur := root
-	for _, part := range strings.Split(rel, "/") {
-		if part == "" || part == "." {
+	symlinks := 0
+	for len(pending) > 0 {
+		part := pending[0]
+		pending = pending[1:]
+		switch part {
+		case "", ".":
+			continue
+		case requireDirMarker:
+			st, err := os.Lstat(cur)
+			if err != nil {
+				return "", err
+			}
+			if !st.IsDir() {
+				return "", fmt.Errorf("non-directory target %q before trailing slash", cur)
+			}
+			continue
+		case "..":
+			if cur == root {
+				return "", fmt.Errorf("path %q escapes generation %q", filepath.Join(cur, part), root)
+			}
+			cur = filepath.Dir(cur)
 			continue
 		}
-		cur = filepath.Join(cur, part)
-		for depth := 0; depth < 32; depth++ {
-			st, err := os.Lstat(cur)
-			if err != nil || st.Mode()&os.ModeSymlink == 0 {
-				break
+
+		candidate := filepath.Join(cur, part)
+		if !inside(candidate) {
+			return "", fmt.Errorf("path %q escapes generation %q", candidate, root)
+		}
+		st, err := os.Lstat(candidate)
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("missing component %q", candidate)
+		}
+		if err != nil {
+			return "", err
+		}
+		if st.Mode()&os.ModeSymlink == 0 {
+			if len(pending) > 0 && !st.IsDir() {
+				return "", fmt.Errorf("non-directory component %q", candidate)
 			}
-			tgt, err := os.Readlink(cur)
-			if err != nil {
-				break
-			}
-			if filepath.IsAbs(tgt) {
-				// Kod-generation dir links point at SYSTEM paths
-				// (/kod/generation/current/usr/bin): while checking gen N,
-				// "current" resolves to THIS tree — strip the system root
-				// and re-anchor inside. Bare absolutes re-anchor whole.
-				if rest, ok := strings.CutPrefix(tgt, "/kod/generation/current/"); ok {
-					cur = filepath.Join(root, rest)
-				} else {
-					cur = filepath.Join(root, tgt)
-				}
+			cur = candidate
+			continue
+		}
+
+		symlinks++
+		if symlinks > 32 {
+			return "", fmt.Errorf("symlink cycle resolving %q", candidate)
+		}
+		tgt, err := os.Readlink(candidate)
+		if err != nil {
+			return "", err
+		}
+		requireDir := strings.HasSuffix(tgt, "/")
+		if filepath.IsAbs(tgt) {
+			cur = root
+			if rest, ok := strings.CutPrefix(tgt, "/kod/generation/current/"); ok {
+				tgt = rest
 			} else {
-				cur = filepath.Join(filepath.Dir(cur), tgt)
+				tgt = strings.TrimPrefix(tgt, string(filepath.Separator))
 			}
 		}
+		targetParts := strings.FieldsFunc(tgt, func(r rune) bool { return r == '/' })
+		if requireDir {
+			targetParts = append(targetParts, requireDirMarker)
+		}
+		pending = append(targetParts, pending...)
 	}
-	return cur
+	if !inside(cur) {
+		return "", fmt.Errorf("path %q escapes generation %q", cur, root)
+	}
+	return cur, nil
 }
 
 // archModulesDirs: basenames of the gen tree's /lib/modules entries,

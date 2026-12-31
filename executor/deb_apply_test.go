@@ -200,20 +200,32 @@ func debApplySetup(t *testing.T) (root, cfgPath string, dists, pool *atomic.Int6
 
 	// Every install-set name must resolve (the closure is fatal on a miss):
 	// base + kernel + bootloader + locale sets + the config's own package.
-	// ktest-app carries everything the post-install ops touch: the
-	// checkGenRunnable pair, the kernel stamps installBootloader demands,
-	// and a usr/ file for the bootloader's live-/usr re-merge.
-	names := []string{"apt", "systemd", "tzdata", "linux-image-amd64",
-		"firmware-linux", "grub-efi-amd64", "efibootmgr", "locales", "ktest-app"}
+	// base-files/dash/systemd/systemd-sysv model Debian's real usrmerge and
+	// boot-critical ownership. ktest-app carries the kernel stamps and a usr/
+	// marker for installBootloader's live-/usr re-merge.
+	names := []string{"apt", "base-files", "dash", "systemd", "systemd-sysv", "tzdata",
+		"linux-image-amd64", "firmware-linux", "grub-efi-amd64", "efibootmgr",
+		"locales", "ktest-app"}
 	var sb strings.Builder
 	poolBytes = map[string][]byte{}
 	for _, name := range names {
 		fixture := makeDebFixture(t, "gz")
-		if name == "ktest-app" {
+		switch name {
+		case "base-files":
+			fixture = makeDebFixtureWithLinks(t, "gz", []debLink{
+				{"bin", "usr/bin"}, {"sbin", "usr/sbin"}, {"lib", "usr/lib"},
+			})
+		case "dash":
+			fixture = makeDebFixture(t, "gz", debFile{"usr/bin/sh", "sh-stub\n"})
+		case "systemd":
+			fixture = makeDebFixture(t, "gz", debFile{"usr/lib/systemd/systemd", "init-stub\n"})
+		case "systemd-sysv":
+			fixture = makeDebFixtureWithLinks(t, "gz", []debLink{
+				{"usr/sbin/init", "../lib/systemd/systemd"},
+			})
+		case "ktest-app":
 			fixture = makeDebFixture(t, "gz",
-				debFile{"bin/sh", "sh-stub\n"}, debFile{"sbin/init", "init-stub\n"},
 				debFile{"boot/vmlinuz-6.12.0-testdeb", "vmlinuz-stub\n"},
-				debFile{"boot/initrd.img-6.12.0-testdeb", "initrd-stub\n"},
 				debFile{"usr/share/debtest-marker", "usr-0.1\n"})
 		}
 		sum := sha256.Sum256(fixture)
@@ -233,6 +245,7 @@ func debApplySetup(t *testing.T) (root, cfgPath string, dists, pool *atomic.Int6
 		"chroot": "#!/bin/sh\n" +
 			"case \"$5\" in\n" +
 			"  *grub-install*) mkdir -p \"$1/boot/grub\" ;;\n" +
+			"  *update-initramfs*) printf 'initrd-stub\\n' > \"$1/boot/initrd.img-6.12.0-testdeb\" ;;\n" +
 			"esac\n" +
 			"exit 0\n",
 		"blkid": "#!/bin/sh\ncase \"$*\" in\n" +
