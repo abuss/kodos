@@ -1,0 +1,163 @@
+#!/bin/sh
+set -eu
+
+REPO=$(cd "$(dirname "$0")/../.." && pwd)
+TDIR=${TMPDIR:-/tmp/opencode}/live-network-test
+rm -rf "$TDIR"
+mkdir -p "$TDIR/payload/bin" "$TDIR/payload/config" "$TDIR/fakebin"
+cp "$REPO/build/usb/run-install.sh" "$TDIR/payload/run-install.sh"
+printf '#!/bin/sh\necho "KODOS-ARGS:$*"\n' > "$TDIR/payload/bin/kodos"
+chmod +x "$TDIR/payload/bin/kodos"
+cat > "$TDIR/payload/config/staged-machine.lua" <<'EOF'
+return { repos = { base = { type = "apk" } } }
+EOF
+printf '{}\n' > "$TDIR/payload/config/secrets.json"
+
+cat > "$TDIR/fakebin/ip" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = route ] && [ "${2:-}" = show ] && [ "${3:-}" = default ]; then
+    [ -f "$NETWORK_STATE" ] && echo 'default via 192.0.2.1 dev eth0'
+elif [ "${1:-}" = -o ] && [ "${2:-}" = link ]; then
+    if [ -n "${4:-}" ]; then
+        printf '%s: <UP> mtu 1500 qdisc noop state UP mode DEFAULT\n' "${4:-}"
+    elif [ "$NET_MODE" = wifi ]; then
+        echo '2: wlan0: <UP> mtu 1500 qdisc noop state UP mode DEFAULT group default'
+    elif [ "$NET_MODE" = ether-mixed ]; then
+        echo '2: dummy0: <NO-CARRIER> mtu 1500 qdisc noop state DOWN mode DEFAULT group default'
+        echo '3: eth0: <BROADCAST,UP> mtu 1500 qdisc noop state UP mode DEFAULT group default'
+    else
+        echo '2: eth0: <BROADCAST,UP> mtu 1500 qdisc noop state UP mode DEFAULT group default'
+    fi
+fi
+exit 0
+EOF
+cat > "$TDIR/fakebin/iw" <<'EOF'
+#!/bin/sh
+if [ "$NET_MODE" = wifi ]; then
+    if [ "${1:-}" = dev ] && [ "${3:-}" = link ]; then
+        [ -f "$ASSOCIATED_STATE" ] && echo 'Connected to test-ap' || echo 'Not-Connected'
+    elif [ "${1:-}" = dev ]; then
+        echo 'Interface wlan0'
+    fi
+fi
+exit 0
+EOF
+cat > "$TDIR/fakebin/ifconfig" <<'EOF'
+#!/bin/sh
+printf 'ifconfig:%s\n' "$*" >> "$NETWORK_LOG"
+exit 0
+EOF
+cat > "$TDIR/fakebin/udhcpc" <<'EOF'
+#!/bin/sh
+printf 'udhcpc:%s\n' "$*" >> "$NETWORK_LOG"
+case "$*" in *dummy0*) exit 1 ;; esac
+case "$*" in *wlan0*) [ -f "$ASSOCIATED_STATE" ] || exit 1 ;; esac
+: > "$NETWORK_STATE"
+exit 0
+EOF
+cat > "$TDIR/fakebin/wpa_passphrase" <<'EOF'
+#!/bin/sh
+printf 'network={ssid="%s",psk="' "$1"; cat; printf '"}\n'
+EOF
+cat > "$TDIR/fakebin/wpa_supplicant" <<'EOF'
+#!/bin/sh
+printf 'wpa:%s\n' "$*" >> "$NETWORK_LOG"
+( sleep 1; : > "$ASSOCIATED_STATE" ) &
+exit 0
+EOF
+chmod +x "$TDIR/fakebin"/*
+
+common_env="PATH=$TDIR/fakebin:$PATH NETWORK_LOG=$TDIR/network.log NETWORK_STATE=$TDIR/network.state ASSOCIATED_STATE=$TDIR/associated.state SKIP_SSHD=1 TARGET_ROOT=$TDIR/root"
+
+rm -f "$TDIR/network.log" "$TDIR/network.state"
+out=$(env $common_env NET_MODE=ether sh "$TDIR/payload/run-install.sh" --dry-run 2>&1)
+printf '%s\n' "$out" | grep -q 'KODOS-ARGS:' || { echo 'FAIL: existing dry-run did not delegate'; exit 1; }
+[ ! -s "$TDIR/network.log" ] || { echo 'FAIL: dry-run mutated networking'; exit 1; }
+if env $common_env NET_MODE=ether sh "$TDIR/payload/run-install.sh" --dry-run --network-only > "$TDIR/dry-remote.out" 2>&1; then
+    echo 'FAIL: --dry-run --network-only was accepted'; exit 1
+fi
+grep -q 'cannot combine' "$TDIR/dry-remote.out" || { echo 'FAIL: dry-run network-only error is unclear'; exit 1; }
+
+out=$(env $common_env NET_MODE=ether sh "$TDIR/payload/run-install.sh" --yes 2>&1)
+grep -q 'ifconfig:eth0 up' "$TDIR/network.log" || { echo 'FAIL: ethernet was not brought up'; exit 1; }
+grep -q 'udhcpc:-n -q -i eth0' "$TDIR/network.log" || { echo 'FAIL: ethernet DHCP not attempted'; exit 1; }
+printf '%s\n' "$out" | grep -q 'KODOS-ARGS:' || { echo 'FAIL: ethernet run did not continue'; exit 1; }
+
+rm -f "$TDIR/network.log" "$TDIR/network.state"
+out=$(env $common_env NET_MODE=ether-mixed sh "$TDIR/payload/run-install.sh" --yes 2>&1)
+[ "$(head -1 "$TDIR/network.log")" = 'ifconfig:eth0 up' ] || {
+    echo 'FAIL: disconnected Ethernet was tried before carrier-active interface'; cat "$TDIR/network.log"; exit 1;
+}
+printf '%s\n' "$out" | grep -q 'KODOS-ARGS:' || { echo 'FAIL: ethernet run did not continue'; exit 1; }
+
+rm -f "$TDIR/network.log" "$TDIR/network.state" "$TDIR/associated.state"
+printf 'lab-wifi\nsecret-pass\n' | env $common_env NET_MODE=wifi sh "$TDIR/payload/run-install.sh" --yes > "$TDIR/wifi.out" 2>&1
+grep -q 'wpa:-B -i wlan0 -c ' "$TDIR/network.log" || { echo 'FAIL: Wi-Fi association not attempted'; cat "$TDIR/network.log"; exit 1; }
+grep -q 'udhcpc:-n -q -i wlan0' "$TDIR/network.log" || { echo 'FAIL: Wi-Fi DHCP not attempted'; exit 1; }
+[ "$(grep -n 'wpa:-B' "$TDIR/network.log" | cut -d: -f1)" -lt "$(grep -n 'udhcpc:-n -q -i wlan0' "$TDIR/network.log" | cut -d: -f1)" ] || {
+    echo 'FAIL: DHCP ran before association'; exit 1;
+}
+! grep -q 'secret-pass' "$TDIR/wifi.out" || { echo 'FAIL: Wi-Fi PSK leaked to output'; exit 1; }
+
+# --network-only is the remote-config handoff: connect, expose SSH, and do
+# not invoke kodos install.
+cat > "$TDIR/fakebin/apk" <<'EOF'
+#!/bin/sh
+printf 'apk:%s\n' "$*" >> "$NETWORK_LOG"
+exit 0
+EOF
+chmod +x "$TDIR/fakebin/apk"
+cat > "$TDIR/payload/live-ssh.sh" <<'EOF'
+#!/bin/sh
+echo SSH-STARTED >> "$NETWORK_LOG"
+EOF
+chmod +x "$TDIR/payload/live-ssh.sh"
+rm -f "$TDIR/network.log"
+: > "$TDIR/network.state"
+env $common_env NET_MODE=ether sh "$TDIR/payload/run-install.sh" --network-only > "$TDIR/remote.out" 2>&1
+grep -q 'SSH-STARTED' "$TDIR/network.log" || { echo 'FAIL: --network-only did not start SSH'; exit 1; }
+grep -q 'Copy a config with scp' "$TDIR/remote.out" || { echo 'FAIL: --network-only has no handoff message'; exit 1; }
+! grep -q 'KODOS-ARGS:' "$TDIR/remote.out" || { echo 'FAIL: --network-only invoked installer'; exit 1; }
+
+# live SSH auth mode is explicit and repeatable: a key run must replace old
+# files, a later password run must re-enable passwords, and a live daemon is
+# not started twice.
+mkdir -p "$TDIR/ssh-root" "$TDIR/ssh-etc"
+printf '# base\n' > "$TDIR/ssh-etc/sshd_config"
+cat > "$TDIR/fakebin/ssh-keygen" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+cat > "$TDIR/fakebin/sshd" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+cat > "$TDIR/fakebin/sshd-test" <<'EOF'
+#!/bin/sh
+sleep 30 &
+echo $! > "$LIVE_SSHD_PID"
+echo SSHD-START >> "$NETWORK_LOG"
+exit 0
+EOF
+cat > "$TDIR/fakebin/chpasswd-test" <<'EOF'
+#!/bin/sh
+cat > "$LIVE_CHPASSWD_INPUT"
+EOF
+chmod +x "$TDIR/fakebin/sshd" "$TDIR/fakebin/ssh-keygen" "$TDIR/fakebin/sshd-test" "$TDIR/fakebin/chpasswd-test"
+printf 'ssh-ed25519 AAAATEST\n' > "$TDIR/operator.pub"
+PATH="$TDIR/fakebin:$PATH" LIVE_SSH_HOME="$TDIR/ssh-root" LIVE_SSHD_CONFIG="$TDIR/ssh-etc/sshd_config" \
+LIVE_SSHD_BIN="$TDIR/fakebin/sshd-test" LIVE_SSHD_PID="$TDIR/sshd.pid" \
+LIVE_SSH_KEYGEN_BIN="$TDIR/fakebin/ssh-keygen" LIVE_CHPASSWD_BIN="$TDIR/fakebin/chpasswd-test" LIVE_CHPASSWD_INPUT="$TDIR/chpasswd.input" \
+LIVE_SSH_AUTHORIZED_KEY_FILE="$TDIR/operator.pub" NETWORK_LOG="$TDIR/network.log" \
+    sh "$REPO/build/usb/live-ssh.sh" > "$TDIR/ssh-key.out"
+grep -q 'PasswordAuthentication no' "$TDIR/ssh-etc/sshd_config" || { echo 'FAIL: key auth left passwords enabled'; exit 1; }
+printf 'temporary-password\n' | PATH="$TDIR/fakebin:$PATH" LIVE_SSH_HOME="$TDIR/ssh-root" LIVE_SSHD_CONFIG="$TDIR/ssh-etc/sshd_config" \
+LIVE_SSHD_BIN="$TDIR/fakebin/sshd-test" LIVE_SSHD_PID="$TDIR/sshd.pid" \
+LIVE_SSH_KEYGEN_BIN="$TDIR/fakebin/ssh-keygen" LIVE_CHPASSWD_BIN="$TDIR/fakebin/chpasswd-test" LIVE_CHPASSWD_INPUT="$TDIR/chpasswd.input" \
+NETWORK_LOG="$TDIR/network.log" sh "$REPO/build/usb/live-ssh.sh" > "$TDIR/ssh-pass.out"
+grep -q 'PasswordAuthentication yes' "$TDIR/ssh-etc/sshd_config" || { echo 'FAIL: password mode did not enable password auth'; exit 1; }
+[ ! -e "$TDIR/ssh-root/.ssh/authorized_keys" ] || { echo 'FAIL: password mode retained stale key'; exit 1; }
+[ "$(grep -c SSHD-START "$TDIR/network.log")" = 1 ] || { echo 'FAIL: repeated SSH setup started sshd twice'; exit 1; }
+kill "$(cat "$TDIR/sshd.pid")" 2>/dev/null || true
+
+echo 'live network launcher: ok'

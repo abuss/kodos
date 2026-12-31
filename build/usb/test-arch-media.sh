@@ -91,8 +91,13 @@ ARCH_DESC_DIR=$DESC_DIR STAGE_ONLY=1 OUT="$STAGE" \
     sh "$REPO/build/usb/mkinstall-usb.sh" arch \
     > "$TDIR/arch-stage.log" 2>&1
 
-for f in bin/kodos config/arch-machine.lua repo/x86_64/APKINDEX.tar.gz; do
+for f in bin/kodos config/arch-machine.lua repo/x86_64/APKINDEX.tar.gz live-ssh.sh arch-live-ssh.sh; do
     [ -s "$STAGE/$f" ] || { echo "FAIL: missing staged $f"; exit 1; }
+done
+for pkg in git openssh wpa_supplicant; do
+    find "$STAGE/repo/x86_64" -maxdepth 1 -name "$pkg-*.apk" | grep -q . || {
+        echo "FAIL: live $pkg apk is not staged"; exit 1;
+    }
 done
 # installs fetch indexes LIVE; the payload must NOT ship stale snapshots
 [ ! -e "$STAGE/indexes" ] || { echo "FAIL: staged indexes/ is vestigial"; exit 1; }
