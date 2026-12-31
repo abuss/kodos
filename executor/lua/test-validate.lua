@@ -75,6 +75,33 @@ assert(has("$.storage.devices.disk1.device: missing required field"),
 assert(has("$.storage.devices.disk1.partitions[1].filesystem: missing required field"),
        "partition without filesystem not caught")
 
+-- 3b. network mounts: type, source, and absolute mountpoint are constrained.
+has = scratch_layer("_scratch_vnetwork.lua", [[
+return { storage = { mounts = {
+    { source = "server:/ok", type = "sshfs", mountpoint = "/mnt/ok" },
+    { source = "", type = "nfs", mountpoint = "/mnt/empty" },
+    { source = "//server/share", type = "cifs", mountpoint = "mnt/relative" },
+} } }
+]])
+assert(has("$.storage.mounts[1].type: must be one of: nfs, cifs"),
+       "network mount type enum not enforced")
+assert(has("$.storage.mounts[2].source: must not be empty"),
+       "network mount source must not be empty")
+assert(has("$.storage.mounts[3].mountpoint: must be an absolute path"),
+       "network mountpoint must be absolute")
+
+has = scratch_layer("_scratch_vnetwork_scalar.lua", [[
+return { storage = { mounts = true } }
+]])
+assert(has("$.storage.mounts: expected list, got boolean"),
+       "non-list storage.mounts must return a schema error")
+
+has = scratch_layer("_scratch_vstorage_scalar.lua", [[
+return { storage = true }
+]])
+assert(has("$.storage: expected dict, got bool"),
+       "non-dict storage must return a schema error, not crash")
+
 -- 4. service settings must be scalar; environment section is closed
 has = scratch_layer("_scratch_v3.lua", [[
 return {

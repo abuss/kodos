@@ -41,6 +41,30 @@ assert(base:find('tmpfs\\t/tmp\\ttmpfs\\t', 1, true),
 assert(pos(base, '"partition": "tmpfs"') < pos(base, '"op": "create_generation"'),
        "tmpfs /tmp must be mounted before generation activation")
 
+-- #95: remote filesystems are fstab-only, with network ordering + no-fail
+-- semantics. They must not become runtime mount actions during apply.
+local f_nm = assert(io.open("_scratch_network_mounts.lua", "w"))
+f_nm:write([[
+return { storage = { mounts = {
+    { source = "server:/exports/archive", type = "nfs",
+      mountpoint = "/mnt/archive", options = "ro,_netdev,nofail,vers=4,_netdev" },
+    { source = "//files/share", type = "cifs",
+      mountpoint = "/mnt/share" },
+} } }
+]])
+f_nm:close()
+local nm = run("../../example/eszkoz/system.lua _scratch_network_mounts.lua")
+local nfs_line = 'server:/exports/archive\\t/mnt/archive\\tnfs\\tro,_netdev,nofail,vers=4\\t0\\t0'
+local cifs_line = '//files/share\\t/mnt/share\\tcifs\\tdefaults,_netdev,nofail\\t0\\t0'
+assert(pos(nm, nfs_line) > 0, "nfs fstab line missing or unsafe options")
+assert(pos(nm, cifs_line) > 0, "cifs fstab line missing or unsafe options")
+assert(pos(nm, nfs_line) < pos(nm, cifs_line), "network fstab lines must sort by mountpoint")
+assert(not nm:find('"partition": "server:/exports/archive"', 1, true),
+       "nfs source must not become a runtime mount action")
+assert(not nm:find('"partition": "//files/share"', 1, true),
+       "cifs source must not become a runtime mount action")
+os.remove("_scratch_network_mounts.lua")
+
 -- ====== layered: machine + user overlays change exactly what they say ======
 local out = run("../../example/eszkoz/system.lua ../../example/eszkoz/layers/machine.lua ../../example/eszkoz/layers/user.lua")
 
