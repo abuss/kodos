@@ -70,10 +70,28 @@ The ISO is isohybrid: **BIOS or UEFI**.
 ## 3. Bring up the payload + network (on the live stick)
 
 ```sh
-ifconfig eth0 up && udhcpc -i eth0
 D=$(find /media /run/media -maxdepth 4 -name run-install.sh | head -1); D=${D%/*}
 cp -a "$D" /root/kodos
 ```
+
+`run-install.sh` now detects and brings up wired networking automatically. If
+Ethernet cannot obtain a lease, it prompts for a Wi-Fi SSID/passphrase, starts
+`wpa_supplicant`, and retries DHCP. The Wi-Fi passphrase remains temporary on
+the live system and is not installed into the target.
+
+To fetch a config from Git or another machine before installation:
+
+```sh
+sh /root/kodos/run-install.sh --network-only
+# when SSH prints the live IP, from another machine:
+scp -r machine-config/ root@<live-ip>:/root/machine-config/
+sh /root/kodos/run-install.sh --config /root/machine-config/config.lua
+```
+
+`--network-only` installs live-host Git/OpenSSH, starts SSH, and exits without
+running `kodos install`. Authenticate with `LIVE_SSH_AUTHORIZED_KEY` /
+`LIVE_SSH_AUTHORIZED_KEY_FILE`, or provide a temporary root password at the
+prompt.
 
 The live auto-mounts its boot media, so no manual `mount` is needed.
 
@@ -207,14 +225,17 @@ alone is not enough — see Troubleshooting.
   bundle or env var is needed — replace `/usr/bin/kodos` from fresh media. Older
   binaries cannot be fixed with `SSL_CERT_FILE` unless a real bundle exists on
   disk; generate one first with `/usr/bin/update-ca-trust` on the target.
-- No network — `ip link` then `udhcpc -i <iface>`; the install needs the
-  Arch mirror.
+- No network — `run-install.sh` tries carrier-active Ethernet first, then
+  prompts for Wi-Fi credentials and waits for association before DHCP. Run
+  `ip link` / `iw dev` if it reports that no usable interface was found.
 - `apk add` on the live host — equips Alpine with `parted`, `mkfs.ext4`,
-  `lsblk`, and (when the boot kernel lacks it) the `linux-lts`/`linux-virt`
-  module package matching `uname -r` for btrfs; plus `openssh`. The
-  installer starts sshd automatically (root/`abuss`, `PermitRootLogin
-  yes`); `SKIP_SSHD=1` opts out. For an already-running stick:
-  `sh /root/kodos/arch-live-ssh.sh`.
+  `lsblk`, and (when the boot kernel lacks it) the matching `linux-lts` /
+  `linux-virt` module package for btrfs; Git/OpenSSH/WPA tools are also staged.
+  A normal Arch run starts SSH automatically; `SKIP_SSHD=1` opts out. Use
+  `--network-only` for a pre-install SCP/Git handoff, with an authorized key or
+  a temporary prompted password. For an already-running stick:
+  `sh /root/kodos/live-ssh.sh` (the old `arch-live-ssh.sh` name remains a
+  compatibility wrapper).
 - Boot stops at GRUB — Secure Boot is still on, or GRUB was installed to a
   non-removable path; re-check the firmware setting.
 - Silent boot under `qemu -nographic` — the shipped config uses

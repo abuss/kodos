@@ -68,9 +68,31 @@ The burned ISO is isohybrid: it boots on **BIOS or UEFI** firmware. Notes:
 ## 3. Bring up the payload + network (on the live stick)
 
 ```sh
-ifconfig eth0 up && udhcpc -i eth0   # or: setup-alpine (defaults, "None" for disk)
 D=$(find /media /run/media -maxdepth 4 -name run-install.sh | head -1); D=${D%/*}
 cp -a "$D" /root/kodos
+```
+
+`run-install.sh` brings up networking automatically. It tries an Ethernet
+interface with carrier first; if none gets a lease, it detects a wireless
+interface and prompts for SSID + passphrase, starts `wpa_supplicant`, and runs
+DHCP. The passphrase is held only in a temporary 0600 config and is not copied
+to the installed target.
+
+For a config stored elsewhere, start the live handoff without beginning the
+install:
+
+```sh
+sh /root/kodos/run-install.sh --network-only
+```
+
+The command installs live-host `git`/OpenSSH from the payload plus Alpine
+mirror, starts SSH, and prints the live IP. Supply a temporary root password at
+the prompt, or pre-set `LIVE_SSH_AUTHORIZED_KEY` / `LIVE_SSH_AUTHORIZED_KEY_FILE`.
+Then clone or copy the config from another machine, for example:
+
+```sh
+scp -r machine-config/ root@<live-ip>:/root/machine-config/
+sh /root/kodos/run-install.sh --config /root/machine-config/config.lua
 ```
 
 The live auto-mounts its boot media — burned-to-stick lands at
@@ -181,8 +203,9 @@ means the mkinitfs trim above did not land — see that bullet).
   `alpine-machine.lua`; `cat /proc/partitions` on the live (no lsblk there), edit, re-run.
 - `$DEV is not a block device` — same; the config must name a disk that
   exists on THIS machine.
-- No network: `udhcpc -i <iface>` (`ip link` to list interfaces); the
-  install downloads from `dl-cdn.alpinelinux.org`.
+- No network: the launcher tries carrier-active Ethernet first, then prompts
+  for Wi-Fi and waits for association before DHCP. Use `ip link` / `iw dev` if
+  it reports no usable interface; the install still needs the Alpine mirror.
 - `apk add` finds nothing on the live: by design, `/etc/apk/repositories`
   there points only at the media dir (no main/community lines). Nothing to
   fix — `run-install.sh`'s start gate installs its own pinned

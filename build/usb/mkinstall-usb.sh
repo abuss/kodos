@@ -51,18 +51,18 @@ RUN=run-install.sh    # one launcher staged on both media
 case $TARGET in
 alpine)
     OUT=${OUT:-$REPO/build/usb/stage}
-    LIVE_APKS="parted util-linux"
+    LIVE_APKS="parted util-linux git openssh wpa_supplicant"
     CFG_DIR=$REPO/build/usb/config
-    EXTRA_FILES=
+    EXTRA_FILES="$REPO/build/usb/live-ssh.sh"
     DOC=README.md; MACHINE=alpine-machine.lua
     KISO=$CACHE/kodos-install-$REL.iso
     CONFIRM_MSG="ALL DATA ON $DEV WILL BE DESTROYED (kodos install USB, Alpine $REL)."
     ;;
 arch)
     OUT=${OUT:-$REPO/build/usb/arch-stage}
-    LIVE_APKS="parted util-linux e2fsprogs btrfs-progs"
+    LIVE_APKS="parted util-linux e2fsprogs btrfs-progs git openssh wpa_supplicant"
     CFG_DIR=$REPO/build/usb/arch-config
-    EXTRA_FILES="$REPO/build/usb/arch-live-ssh.sh"
+    EXTRA_FILES="$REPO/build/usb/live-ssh.sh $REPO/build/usb/arch-live-ssh.sh"
     DOC=README-arch.md; MACHINE=arch-machine.lua
     KISO=$CACHE/kodos-arch-install-$REL.iso
     CONFIRM_MSG="ALL DATA ON $DEV WILL BE DESTROYED (kodos install USB, Arch x86_64)."
@@ -196,9 +196,9 @@ sync
 echo
 echo "USB ready. Full walkthrough: /kodos/$DOC in the ISO (also on the stick)."
 echo "Boot the target from it (BIOS or UEFI, Secure Boot OFF), on the live system:"
-echo "  ifconfig eth0 up && udhcpc -i <if>   # network is required"
 echo "  D=\$(find /media /run/media -maxdepth 4 -name $RUN | head -1)"
 echo "  cp -a \"\${D%/*}\" /root/kodos"
+echo "  sh /root/kodos/$RUN --network-only    # auto Ethernet/Wi-Fi + SSH handoff"
 echo "  vi /root/kodos/config/$MACHINE    # the /dev/... disk line (lsblk)"
 echo "  sh /root/kodos/$RUN --dry-run"
 echo "  sh /root/kodos/$RUN"

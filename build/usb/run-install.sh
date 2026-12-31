@@ -17,6 +17,7 @@
 #   sh /root/kodos/run-install.sh --dry-run
 #   sh /root/kodos/run-install.sh
 #   sh /root/kodos/run-install.sh --config config/odin.lua   # host config
+#   sh /root/kodos/run-install.sh --network-only # SSH handoff for scp/git config
 # (any name; without --config the staged config/*-machine.lua is used)
 set -eu
 
@@ -29,16 +30,112 @@ KODOS=$PAYLOAD/bin/kodos
 CFG=""
 DRY=""
 DEVQ=""
+NETWORK_ONLY=""
 prev=""
 for a in "$@"; do
     [ "$a" = "--dry-run" ] && DRY=1
+    [ "$a" = "--network-only" ] && NETWORK_ONLY=1
     [ "$prev" = "--config" ] && CFG=$a
     [ "$prev" = "--device" ] && DEVQ=$a
     prev=$a
 done
 [ -n "$CFG" ] || CFG=$(ls "$PAYLOAD"/config/*-machine.lua 2>/dev/null | head -1)
+[ -z "$DRY" ] || [ -z "$NETWORK_ONLY" ] || {
+    echo "ERROR: cannot combine --dry-run with --network-only" >&2
+    exit 1
+}
 
 [ -x "$KODOS" ] || { echo "ERROR: no $KODOS (payload copied wrong?)"; exit 1; }
+
+network_ready() {
+    ip route show default 2>/dev/null | grep -q 'default'
+}
+
+wireless_interfaces() {
+    iw dev 2>/dev/null | awk '$1 == "Interface" { print $2 }'
+}
+
+ensure_network() {
+    [ -z "$DRY" ] || return 0
+    network_ready && return 0
+
+    echo "network: no default route; trying Ethernet"
+    wifi=$(wireless_interfaces)
+    links=$(ip -o link show 2>/dev/null)
+    active=$(printf '%s\n' "$links" | awk -F: '!/NO-CARRIER/ {gsub(/^[ ]+/, "", $2); print $2}')
+    inactive=$(printf '%s\n' "$links" | awk -F: '/NO-CARRIER/ {gsub(/^[ ]+/, "", $2); print $2}')
+    for iface in $active $inactive; do
+        [ "$iface" = lo ] && continue
+        case " $wifi " in *" $iface "*) continue ;; esac
+        ifconfig "$iface" up 2>/dev/null || true
+        udhcpc -n -q -i "$iface" 2>/dev/null && network_ready && return 0
+    done
+
+    wifi=$(printf '%s\n' "$wifi" | awk 'NF { print; exit }')
+    [ -n "$wifi" ] || {
+        echo "ERROR: no Ethernet lease and no wireless interface found" >&2
+        return 1
+    }
+    if ! command -v wpa_supplicant >/dev/null 2>&1; then
+        apk add --allow-untrusted --repository "$PAYLOAD/repo" wpa_supplicant >/dev/null || {
+            echo "ERROR: wireless interface $wifi found, but wpa_supplicant is unavailable from the payload" >&2
+            return 1
+        }
+    fi
+    printf 'Wi-Fi SSID: '
+    IFS= read -r ssid || true
+    [ -n "$ssid" ] || { echo "ERROR: Wi-Fi SSID is empty" >&2; return 1; }
+    printf 'Wi-Fi passphrase: '
+    stty -echo 2>/dev/null || true
+    IFS= read -r psk || true
+    stty echo 2>/dev/null || true
+    printf '\n'
+    [ -n "$psk" ] || { echo "ERROR: Wi-Fi passphrase is empty" >&2; return 1; }
+
+    conf=$(mktemp /tmp/kodos-wifi.XXXXXX)
+    trap 'rm -f "$conf"' EXIT INT TERM
+    chmod 600 "$conf"
+    printf '%s\n' "$psk" | wpa_passphrase "$ssid" > "$conf"
+    ifconfig "$wifi" up
+    wpa_supplicant -B -i "$wifi" -c "$conf" >/dev/null || {
+        echo "ERROR: Wi-Fi association failed for $ssid on $wifi" >&2
+        return 1
+    }
+    rm -f "$conf"
+    unset psk
+    associated=""
+    n=0
+    while [ "$n" -lt 20 ]; do
+        if iw dev "$wifi" link 2>/dev/null | grep -q 'Connected to'; then
+            associated=1
+            break
+        fi
+        sleep 1
+        n=$((n + 1))
+    done
+    [ -n "$associated" ] || { echo "ERROR: Wi-Fi did not associate with $ssid" >&2; return 1; }
+    udhcpc -n -q -i "$wifi" 2>/dev/null || {
+        echo "ERROR: Wi-Fi associated, but DHCP failed on $wifi" >&2
+        return 1
+    }
+    network_ready || { echo "ERROR: Wi-Fi DHCP completed without a default route" >&2; return 1; }
+}
+
+ensure_network || exit 1
+
+if [ -n "$NETWORK_ONLY" ]; then
+    if ! command -v sshd >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1; then
+        apk add --allow-untrusted \
+            --repository "$PAYLOAD/repo" \
+            --repository https://dl-cdn.alpinelinux.org/alpine/v3.24/main \
+            --repository https://dl-cdn.alpinelinux.org/alpine/v3.24/community \
+            openssh openssh-server-common-openrc git || exit 1
+    fi
+    sh "$PAYLOAD/live-ssh.sh"
+    echo "Network/SSH ready. Copy a config with scp, then run this script with --config /path/to/config.lua."
+    exit 0
+fi
+
 [ -f "$CFG" ] || { echo "ERROR: no --config FILE and no config/*-machine.lua in $PAYLOAD"; exit 1; }
 command -v blkid >/dev/null || { echo "ERROR: blkid missing (util-linux); boot the ALPINE standard stick, not some other stick"; exit 1; }
 
