@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // currentGeneration resolves genDir/current exactly the way
@@ -147,6 +148,37 @@ func rollbackTarget(current int, n *int, gens []int, runnable func(int) bool) (i
 
 // ---- status ----
 
+func rootEscalationMode(mode os.FileMode, uid, rootUID uint32) bool {
+	return mode.IsRegular() && mode&os.ModeSetuid != 0 && mode.Perm()&0o111 != 0 && uid == rootUID
+}
+
+func generationHasRootPath(genDir string, rootUID uint32) bool {
+	for _, path := range []string{
+		"usr/bin/sudo", "usr/bin/doas", "usr/bin/su",
+		"bin/sudo", "bin/doas", "bin/su",
+	} {
+		resolved, err := genTreeResolveSafe(genDir, path)
+		if err != nil {
+			continue
+		}
+		info, err := os.Stat(resolved)
+		if err != nil {
+			continue
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if ok && rootEscalationMode(info.Mode(), stat.Uid, rootUID) {
+			return true
+		}
+	}
+	return false
+}
+
+func writeRootPathWarning(w io.Writer, genDir string, rootUID uint32) {
+	if !generationHasRootPath(genDir, rootUID) {
+		fmt.Fprintln(w, "warning: no root escalation path (install sudo, doas, or su)")
+	}
+}
+
 func status(chroot string) error { return statusTo(os.Stdout, chroot) }
 
 // statusTo renders the generation store. Read-only. A broken/absent current
@@ -172,6 +204,7 @@ func statusTo(w io.Writer, chroot string) error {
 	}
 
 	gens := generations(rootAbs)
+	currentMetadataOK := false
 	if len(gens) == 0 {
 		fmt.Fprintf(w, "no generations under %s\n", filepath.Join(rootAbs, "kod", "generation"))
 	} else {
@@ -184,6 +217,9 @@ func statusTo(w io.Writer, chroot string) error {
 			case err != nil:
 				fmt.Fprintf(w, "%-11d %-22s %-13s %8s\n", g, "corrupt generation.json", "", "")
 			default:
+				if g == cur {
+					currentMetadataOK = true
+				}
 				hash := meta.ConfigHash
 				if len(hash) > 12 {
 					hash = hash[:12] // short form; full hashes stay in the manifest
@@ -191,6 +227,9 @@ func statusTo(w io.Writer, chroot string) error {
 				fmt.Fprintf(w, "%-11d %-22s %-13s %8d\n", g, meta.Timestamp, hash, len(meta.Packages))
 			}
 		}
+	}
+	if cur >= 0 && currentMetadataOK {
+		writeRootPathWarning(w, s.genDir(cur), 0)
 	}
 	// #103: the lockfile is part of the store report; a corrupt lock is
 	// fatal here — it must not hide behind the generation table.

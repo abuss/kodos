@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -446,6 +447,125 @@ func TestStatusGenerationTable(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "no generations under "+filepath.Join(empty, "kod", "generation")+"\n") {
 		t.Errorf("empty store must name the gens dir once:\n%s", buf.String())
+	}
+}
+
+func TestRootEscalationMode(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode os.FileMode
+		uid  uint32
+		want bool
+	}{
+		{name: "root setuid executable", mode: os.ModeSetuid | 0o755, uid: 0, want: true},
+		{name: "non-root owner", mode: os.ModeSetuid | 0o755, uid: 1000},
+		{name: "not setuid", mode: 0o755, uid: 0},
+		{name: "not executable", mode: os.ModeSetuid | 0o644, uid: 0},
+		{name: "directory", mode: os.ModeDir | os.ModeSetuid | 0o755, uid: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := rootEscalationMode(tc.mode, tc.uid, 0); got != tc.want {
+				t.Errorf("rootEscalationMode(%v, %d, 0) = %v, want %v", tc.mode, tc.uid, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRootPathWarningAcceptsRealPaths(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		target string
+		alias  string
+	}{
+		{name: "direct sudo", target: "usr/bin/sudo"},
+		{name: "usrmerged su", target: "usr/local/bin/su", alias: "bin"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gen := t.TempDir()
+			path := filepath.Join(gen, tc.target)
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("binary"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Chmod(path, 0o4755); err != nil {
+				t.Fatal(err)
+			}
+			if tc.alias != "" {
+				if err := os.Symlink("/kod/generation/current/"+filepath.Dir(tc.target), filepath.Join(gen, tc.alias)); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			var buf bytes.Buffer
+			writeRootPathWarning(&buf, gen, uint32(os.Geteuid()))
+			if buf.Len() != 0 {
+				t.Errorf("valid root path warned:\n%s", buf.String())
+			}
+		})
+	}
+}
+
+func TestStatusWarnsWithoutRootEscalation(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		current    bool
+		corrupt    bool
+		binary     string
+		mode       os.FileMode
+		wantWarned bool
+	}{
+		{name: "missing", current: true, wantWarned: true},
+		{name: "sudo owned by non-root", current: true, binary: "sudo", mode: 0o4755, wantWarned: true},
+		{name: "doas owned by non-root", current: true, binary: "doas", mode: 0o4755, wantWarned: true},
+		{name: "su owned by non-root", current: true, binary: "su", mode: 0o4755, wantWarned: true},
+		{name: "not setuid", current: true, binary: "sudo", mode: 0o755, wantWarned: true},
+		{name: "no current", wantWarned: false},
+		{name: "corrupt current", current: true, corrupt: true, wantWarned: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if tc.current {
+				if tc.corrupt {
+					writeManifest(t, root, 0, nil, "{broken")
+				} else {
+					writeManifest(t, root, 0, &metadata{
+						SchemaVersion: 1, Generation: 0, Distro: "deb",
+						Packages: map[string]pkgPin{},
+					}, "")
+				}
+				if err := os.Symlink("/kod/generation/0", filepath.Join(root, "kod/generation/current")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.binary != "" {
+				path := filepath.Join(root, "kod/generation/0/usr/bin", tc.binary)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("binary"), tc.mode); err != nil {
+					t.Fatal(err)
+				}
+				if err := syscall.Chmod(path, uint32(tc.mode)); err != nil {
+					t.Fatal(err)
+				}
+				if os.Geteuid() == 0 {
+					if err := os.Chown(path, 1000, -1); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+
+			var buf bytes.Buffer
+			if err := statusTo(&buf, root); err != nil {
+				t.Fatalf("status: %v", err)
+			}
+			got := strings.Contains(buf.String(), "no root escalation path")
+			if got != tc.wantWarned {
+				t.Errorf("warning = %v, want %v:\n%s", got, tc.wantWarned, buf.String())
+			}
+		})
 	}
 }
 
