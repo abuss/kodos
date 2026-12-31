@@ -30,6 +30,130 @@ func TestTailZeroSeekSectors(t *testing.T) {
 	}
 }
 
+func TestCheckGenRunnableRejectsEscapingUsrmergeLinks(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, root, gen string)
+	}{
+		{
+			name: "cycle",
+			setup: func(t *testing.T, root, gen string) {
+				if err := os.MkdirAll(filepath.Join(gen, "sbin"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("init", filepath.Join(gen, "sbin/init")); err != nil {
+					t.Fatal(err)
+				}
+				write := func(path string) {
+					if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, []byte("ok"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				write(filepath.Join(gen, "bin/sh"))
+			},
+		},
+		{
+			name: "escape",
+			setup: func(t *testing.T, root, gen string) {
+				for _, path := range []string{filepath.Join(gen, "sbin/init"), filepath.Join(root, "outside/usr/bin/sh")} {
+					if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, []byte("ok"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.Symlink("../outside/usr/bin", filepath.Join(gen, "bin")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "intermediate escape",
+			setup: func(t *testing.T, root, gen string) {
+				outside := filepath.Join(root, "outside/usr")
+				for _, path := range []string{filepath.Join(gen, "sbin/init"), filepath.Join(outside, "bin/sh")} {
+					if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, []byte("ok"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.Symlink("usr/bin", filepath.Join(gen, "bin")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(outside, filepath.Join(gen, "usr")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "missing before dotdot",
+			setup: func(t *testing.T, root, gen string) {
+				for _, path := range []string{filepath.Join(gen, "sbin/init"), filepath.Join(gen, "usr/bin/sh")} {
+					if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, []byte("ok"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.Symlink("missing/../usr/bin", filepath.Join(gen, "bin")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "file before dotdot",
+			setup: func(t *testing.T, root, gen string) {
+				for _, path := range []string{filepath.Join(gen, "sbin/init"), filepath.Join(gen, "usr/bin/sh"), filepath.Join(gen, "plain")} {
+					if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, []byte("ok"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.Symlink("plain/../usr/bin", filepath.Join(gen, "bin")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "trailing slash on file",
+			setup: func(t *testing.T, root, gen string) {
+				for _, path := range []string{filepath.Join(gen, "sbin/target"), filepath.Join(gen, "bin/sh")} {
+					if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, []byte("ok"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.Symlink("target/", filepath.Join(gen, "sbin/init")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			gen := filepath.Join(root, "generation")
+			if err := os.MkdirAll(gen, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			tc.setup(t, root, gen)
+			if err := checkGenRunnable(gen, 0, "deb"); err == nil {
+				t.Fatal("escaping or cyclic usrmerge link accepted as runnable")
+			}
+		})
+	}
+}
+
 // load_kernel_modules must write the AUTHORITATIVE list: a module removed
 // from the config must disappear from the machine (jetKVM sr_mod stall).
 func TestLoadKernelModulesAuthoritative(t *testing.T) {

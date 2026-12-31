@@ -109,14 +109,20 @@ func TestStreamIndexesDebLocalRepos(t *testing.T) {
 	}
 }
 
-// debFile is one extra data.tar entry for makeDebFixture.
+// debFile/debLink are extra data.tar entries for makeDebFixture.
 type debFile struct{ name, body string }
+type debLink struct{ name, target string }
 
 // makeDebFixture builds a hand-crafted .deb: an ar archive with
 // debian-binary (2.0\n), a stub control.tar.gz, and data.tar.<ext>
 // holding etc/hello. ext picks the compressor: "gz", "xz", or "zst".
 // extra files are appended to data.tar after etc/hello.
 func makeDebFixture(t *testing.T, ext string, extra ...debFile) []byte {
+	t.Helper()
+	return makeDebFixtureWithLinks(t, ext, nil, extra...)
+}
+
+func makeDebFixtureWithLinks(t *testing.T, ext string, links []debLink, extra ...debFile) []byte {
 	t.Helper()
 	var tarBuf bytes.Buffer
 	tw := tar.NewWriter(&tarBuf)
@@ -126,6 +132,11 @@ func makeDebFixture(t *testing.T, ext string, extra ...debFile) []byte {
 			t.Fatal(err)
 		}
 		if _, err := tw.Write([]byte(e.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, link := range links {
+		if err := tw.WriteHeader(&tar.Header{Name: link.name, Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: link.target}); err != nil {
 			t.Fatal(err)
 		}
 	}

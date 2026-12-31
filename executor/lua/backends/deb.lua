@@ -14,7 +14,7 @@ M.name = "deb"
 M.default_components = { "main", "contrib", "non-free", "non-free-firmware" }
 
 -- Debian has no "base" meta; the bootstrap set is composed here.
-M.base_packages = { "apt", "systemd", "tzdata" }
+M.base_packages = { "apt", "base-files", "dash", "systemd", "systemd-sysv", "tzdata" }
 -- Kernel variants: trixie's default series (6.12) already IS the LTS
 -- kernel and has no separate alias, so lts maps to the default; rt/cloud
 -- have stable aliases. firmware-linux lives in non-free-firmware (needs

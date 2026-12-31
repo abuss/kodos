@@ -309,8 +309,9 @@ assert(dok, "install-set (deb layer) failed: " .. dout)
 local dnames = jsonl.decode(dout).requested
 local dseen = {}
 for _, nm in ipairs(dnames) do dseen[nm] = true end
-for _, want in ipairs({ "apt", "systemd", "tzdata", "linux-image-amd64",
-                        "firmware-linux", "grub-efi-amd64", "efibootmgr" }) do
+for _, want in ipairs({ "apt", "base-files", "dash", "systemd", "systemd-sysv",
+                        "tzdata", "linux-image-amd64", "firmware-linux",
+                        "grub-efi-amd64", "efibootmgr" }) do
     assert(dseen[want], "install-set missing deb set member " .. want)
 end
 
