@@ -191,6 +191,36 @@ for _, s in ipairs(swaps) do
     fstab[#fstab + 1] = table.concat(
         { "{UUID:" .. s.part .. "}", s.point, s.fs, s.options, 0, 0 }, "\t")
 end
+
+-- Remote mounts are fstab-owned only: never emit runtime mount actions that
+-- could make apply depend on a currently reachable server. _netdev delays
+-- boot-time mounting until networking; nofail keeps an unavailable share from
+-- failing the boot. Preserve declared option order and de-duplicate safeguards.
+local network_mounts = {}
+for _, m in ipairs((conf.storage or {}).mounts or {}) do
+    network_mounts[#network_mounts + 1] = m
+end
+table.sort(network_mounts, function(a, b)
+    return a.mountpoint < b.mountpoint or (a.mountpoint == b.mountpoint and a.source < b.source)
+end)
+for _, m in ipairs(network_mounts) do
+    local options, seen = {}, {}
+    for opt in (m.options or "defaults"):gmatch("[^,]+") do
+        if opt ~= "" and not seen[opt] then
+            options[#options + 1] = opt
+            seen[opt] = true
+        end
+    end
+    for _, opt in ipairs({ "_netdev", "nofail" }) do
+        if not seen[opt] then
+            options[#options + 1] = opt
+            seen[opt] = true
+        end
+    end
+    fstab[#fstab + 1] = table.concat(
+        { m.source, m.mountpoint, m.type, table.concat(options, ","), 0, 0 }, "\t")
+end
+
 fstab[#fstab + 1] = table.concat(
     { "tmpfs", "/tmp", "tmpfs", tmpfs_options, 0, 0 }, "\t")
 -- arch: the /usr view is the CURRENT generation's tree, bind-mounted (the

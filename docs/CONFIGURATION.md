@@ -89,12 +89,33 @@ string is a schema error.
                 },
             },
         },
+        mounts = {
+            { source = "server:/exports/archive", type = "nfs",
+              mountpoint = "/mnt/archive", options = "ro,vers=4" },
+            { source = "//files/share", type = "cifs",
+              mountpoint = "/mnt/share", options = "vers=3.0" },
+        },
     },
 
 Filesystems: ext4, btrfs, vfat, swap. btrfs subvolumes: `subvol = "@"`
 (the partition mounts from that subvolume) and/or `subvolumes =
 { { name = "@home", mountpoint = "/home" } }` (extra mounts of the same
 partition). Sizes: absolute (`"8GB"`) or `"100%"` for the remainder.
+
+`storage.mounts` is optional and supports remote `nfs` and `cifs` mounts.
+Each entry requires a nonempty, whitespace-free `source`, an absolute,
+whitespace-free `mountpoint`, and `type = "nfs"` or `"cifs"`; `options` is
+optional. Kodos renders these entries into its managed `/etc/fstab` in
+mountpoint/source order. It preserves and deduplicates declared options,
+uses `defaults` when `options` is absent, and adds `_netdev,nofail`. For
+example, the NFS entry above renders as:
+
+    server:/exports/archive	/mnt/archive	nfs	ro,vers=4,_netdev,nofail	0	0
+
+Network mounts are fstab-only: `kodos apply` does not attempt to mount an
+unreachable server. Install the required NFS/CIFS client packages in
+`packages` as appropriate for the distro. Credentials-file management and
+systemd automount units are not synthesized by this v1 configuration.
 
     generations = {
         storage = "store",   -- package store + symlink generations

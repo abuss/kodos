@@ -184,26 +184,34 @@ M.schema = {
             } } },
         } },
 
-        storage = { record = { devices = { dict_of = { record = {
-            device = "string", type = "string",
-            efi = { optional = "bool" },
-            partitions = { array_of = { record = {
-                name = "string", size = "string", type = "string",
-                filesystem = "string",
-                mountpoint = { optional = "string" },
-                options = { optional = "string" },
-                check = { optional = "bool" },
-                -- btrfs (spike #35): subvol = the subvolume this partition
-                -- entry itself mounts from; subvolumes = additional mounts
-                -- of the same partition, each from a named subvolume.
-                subvol = { optional = "string" },
-                subvolumes = { optional = { array_of = { record = {
-                    name = "string", mountpoint = "string",
+        storage = { record = {
+            devices = { dict_of = { record = {
+                device = "string", type = "string",
+                efi = { optional = "bool" },
+                partitions = { array_of = { record = {
+                    name = "string", size = "string", type = "string",
+                    filesystem = "string",
+                    mountpoint = { optional = "string" },
                     options = { optional = "string" },
                     check = { optional = "bool" },
-                } } } },
+                    -- btrfs (spike #35): subvol = the subvolume this partition
+                    -- entry itself mounts from; subvolumes = additional mounts
+                    -- of the same partition, each from a named subvolume.
+                    subvol = { optional = "string" },
+                    subvolumes = { optional = { array_of = { record = {
+                        name = "string", mountpoint = "string",
+                        options = { optional = "string" },
+                        check = { optional = "bool" },
+                    } } } },
+                } } },
             } } },
-        } } } } },
+            mounts = { optional = { array_of = { record = {
+                source = "string",
+                type = { enum = { "nfs", "cifs" } },
+                mountpoint = "string",
+                options = { optional = "string" },
+            } } } },
+        } },
 
         generations = { record = {
             storage = "string", root = "string", keep = { optional = "number" },
@@ -466,6 +474,26 @@ function M.validate(conf)
     if conf.repos and conf.repos.base and conf.repos.base.type == "deb"
         and not conf.repos.base.suite then
         errs[#errs + 1] = "$.repos.base.suite: required when repos.base.type is \"deb\""
+    end
+    local storage = conf.storage
+    local remote_mounts = type(storage) == "table" and storage.mounts or nil
+    if type(remote_mounts) == "table" and is_array(remote_mounts) then
+        for i, m in ipairs(remote_mounts) do
+            local path = "$.storage.mounts[" .. i .. "]"
+            if type(m) == "table" then
+                if type(m.source) == "string" and (m.source == "" or m.source:find("[%s]")) then
+                    errs[#errs + 1] = path .. ".source: must not be empty or contain whitespace"
+                end
+                if type(m.mountpoint) == "string" and not m.mountpoint:match("^/") then
+                    errs[#errs + 1] = path .. ".mountpoint: must be an absolute path"
+                elseif type(m.mountpoint) == "string" and m.mountpoint:find("[%s]") then
+                    errs[#errs + 1] = path .. ".mountpoint: must not contain whitespace"
+                end
+                if type(m.options) == "string" and m.options:find("[%s]") then
+                    errs[#errs + 1] = path .. ".options: must not contain whitespace"
+                end
+            end
+        end
     end
     -- cross-field rules the shape checker cannot express
     -- #94: connections converge to NM keyfiles nobody reads unless the
