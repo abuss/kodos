@@ -39,10 +39,17 @@ STAGE_ONLY=1 OUT="$STAGE" sh "$REPO/build/usb/mkinstall-usb.sh" \
     tail -20 "$TDIR/alpine-stage.log"; echo "FAIL: staging"; exit 1;
 }
 
-for f in bin/kodos config/alpine-machine.lua repo/x86_64/APKINDEX.tar.gz live-ssh.sh; do
+for f in bin/kodos config/alpine-machine.lua config/arch-machine.lua \
+        config/debian-machine.lua repo/x86_64/APKINDEX.tar.gz live-ssh.sh README.md; do
     [ -s "$STAGE/$f" ] || { echo "FAIL: missing staged $f"; exit 1; }
 done
-for pkg in git openssh wpa_supplicant; do
+[ "$(find "$STAGE/config" -maxdepth 1 -name '*.lua' | wc -l)" -eq 3 ] || {
+    echo "FAIL: stage must contain exactly three config files"; exit 1;
+}
+[ ! -e "$STAGE/arch-live-ssh.sh" ] || { echo "FAIL: stage has target-specific SSH script"; exit 1; }
+[ ! -e "$STAGE/README-arch.md" ] || { echo "FAIL: stage has target-specific README"; exit 1; }
+for pkg in parted util-linux e2fsprogs btrfs-progs git openssh wpa_supplicant \
+        musl libcrypto3 libssl3 dbus-libs libnl3 pcsc-lite; do
     find "$STAGE/repo/x86_64" -maxdepth 1 -name "$pkg-*.apk" | grep -q . || {
         echo "FAIL: live $pkg apk is not staged"; exit 1;
     }
@@ -103,9 +110,30 @@ fi
 lua -e 'local c=dofile(arg[0]); assert(type(c)=="table", "embedded config did not load")' \
     "$EMBED/config.lua"
 
+# Standalone Debian IR: the selected backend and testing suite must survive
+# generation, without Arch-only AUR work, and with boot artifacts planned.
+DEB_IR=$TDIR/debian-media-ir.json
+"$STAGE/bin/kodos" lua generate.lua "$STAGE/config/debian-machine.lua" > "$DEB_IR"
+jq -e '[.actions[] | select(.op=="configure_repos" and .type=="deb" and .suite=="testing")] | length > 0' \
+    "$DEB_IR" >/dev/null || {
+    echo "FAIL: Debian IR lost distro deb or suite testing"; exit 1;
+}
+jq -e '[.actions[] | select(.op=="install_aur_packages")] | length == 0' \
+    "$DEB_IR" >/dev/null || {
+    echo "FAIL: Debian IR contains an AUR action"; exit 1;
+}
+jq -e '[.actions[] | select(.op=="install_bootloader" and .type=="grub")] | length > 0' \
+    "$DEB_IR" >/dev/null || {
+    echo "FAIL: Debian IR has no GRUB action"; exit 1;
+}
+jq -e '[.actions[] | select(.op=="install_packages") | .names[]?] |
+    index("linux-image-amd64") != null' "$DEB_IR" >/dev/null || {
+    echo "FAIL: Debian IR has no kernel package"; exit 1;
+}
+
 # Dry-run through the launcher: reaches the plan; the apk closure resolves via
 # the vendored static apk-tools (--apk passes through to kodos install).
-DRY=$("$STAGE/run-install.sh" --dry-run --device /dev/nbd99 \
+DRY=$("$STAGE/run-install.sh" --target alpine --dry-run --device /dev/nbd99 \
         --apk "$REPO/vm/apk-tools-static" 2>&1) || {
     printf '%s\n' "$DRY" | tail -20; echo "FAIL: installer dry-run"; exit 1;
 }
@@ -124,8 +152,73 @@ printf '%s\n' "$DRY" | grep -q 'dl-cdn.alpinelinux.org' || {
     echo "FAIL: dry-run lost the Alpine mirror"; exit 1;
 }
 
+# Full Debian closure through the staged launcher. Keep the live-host package
+# managers visible as sentinels: a Debian dry-run must not execute apt/dpkg.
+DEB_FAKEBIN=$TDIR/debian-fakebin
+DEB_MIRROR=$TDIR/debian-mirror
+mkdir -p "$DEB_FAKEBIN"
+rm -rf "$DEB_MIRROR"
+for tool in apt apt-get dpkg; do
+    printf '#!/bin/sh\necho "target package manager executed: %s" >&2\nexit 91\n' "$tool" > "$DEB_FAKEBIN/$tool"
+    chmod +x "$DEB_FAKEBIN/$tool"
+done
+# A local static index keeps this media test deterministic while exercising
+# the real deb index parser and closure resolver through the staged launcher.
+: > "$TDIR/debian-Packages"
+DEB_DEP_ONE=media-transitive-dep-one
+DEB_DEP_TWO=media-transitive-dep-two
+DEB_REQUESTED=$(jq -r '.actions[] | select(.op=="install_packages") | .names | length' "$DEB_IR")
+jq -r '.actions[] | select(.op=="install_packages") | .names[]' "$DEB_IR" | while IFS= read -r pkg; do
+    depends=""
+    [ "$pkg" != sudo ] || depends="Depends: $DEB_DEP_ONE"
+    printf 'Package: %s\nVersion: 1\nFilename: pool/main/%s.deb\nSHA256: deadbeef\n%s\n\n' \
+        "$pkg" "$pkg" "$depends" >> "$TDIR/debian-Packages"
+done
+printf 'Package: %s\nVersion: 1\nFilename: pool/main/%s.deb\nSHA256: cafebabe\nDepends: %s\n\n' \
+    "$DEB_DEP_ONE" "$DEB_DEP_ONE" "$DEB_DEP_TWO" >> "$TDIR/debian-Packages"
+printf 'Package: %s\nVersion: 1\nFilename: pool/main/%s.deb\nSHA256: feedface\n\n' \
+    "$DEB_DEP_TWO" "$DEB_DEP_TWO" >> "$TDIR/debian-Packages"
+for component in main contrib non-free non-free-firmware; do
+    mkdir -p "$DEB_MIRROR/dists/testing/$component/binary-amd64"
+    gzip -c "$TDIR/debian-Packages" \
+        > "$DEB_MIRROR/dists/testing/$component/binary-amd64/Packages.gz"
+done
+sed -i "s|https://deb.debian.org/debian|file://$DEB_MIRROR|" \
+    "$STAGE/config/debian-machine.lua"
+DEB_DRY=$(PATH="$DEB_FAKEBIN:$PATH" TARGET_ROOT="$TDIR/debian-target" \
+    "$STAGE/run-install.sh" --target deb --dry-run --device /dev/nbd99 2>&1) || {
+    printf '%s\n' "$DEB_DRY" | tail -20; echo "FAIL: Debian installer dry-run"; exit 1;
+}
+DEB_LOCKED=$(printf '%s\n' "$DEB_DRY" | sed -n 's/.* \([0-9][0-9]*\) packages locked/\1/p')
+DEB_EXPECTED=$((DEB_REQUESTED + 2))
+[ "$DEB_LOCKED" = "$DEB_EXPECTED" ] || {
+    echo "FAIL: Debian dry-run locked $DEB_LOCKED packages, want $DEB_EXPECTED ($DEB_REQUESTED + 2)"; exit 1;
+}
+set --
+for component in main contrib non-free non-free-firmware; do
+    plain="$DEB_MIRROR/dists/testing/$component/binary-amd64/Packages-plain"
+    gzip -dc "$DEB_MIRROR/dists/testing/$component/binary-amd64/Packages.gz" > "$plain"
+    set -- "$@" "$plain"
+done
+DEB_LOCK=$("$STAGE/bin/kodos" lua lockfile.lua 1 "$@" -- \
+    "$STAGE/config/debian-machine.lua") || {
+    echo "FAIL: Debian lock output failed"; exit 1;
+}
+for dep in "$DEB_DEP_ONE" "$DEB_DEP_TWO"; do
+    printf '%s\n' "$DEB_LOCK" | jq -e --arg dep "$dep" '.packages[$dep] != null' \
+        >/dev/null || {
+        echo "FAIL: Debian lock output is missing transitive dependency $dep"; exit 1;
+    }
+done
+printf '%s\n' "$DEB_DRY" | grep -Fxq "  repos: deb file://$DEB_MIRROR (testing)" || {
+    echo "FAIL: Debian dry-run lost the exact repo/suite line"; exit 1;
+}
+! printf '%s\n' "$DEB_DRY" | grep -q 'target package manager executed' || {
+    echo "FAIL: Debian dry-run executed a target package manager"; exit 1;
+}
+
 # --force-wipe must reach the planned stream; the default plan must never wipe.
-FORCE=$("$STAGE/run-install.sh" --dry-run --force-wipe --device /dev/nbd99 \
+FORCE=$("$STAGE/run-install.sh" --target alpine --dry-run --force-wipe --device /dev/nbd99 \
         --apk "$REPO/vm/apk-tools-static" 2>&1)
 if ! printf '%s\n' "$FORCE" | grep -q 'partition_disk(wipe)'; then
     printf '%s\n' "$FORCE" | tail -15
@@ -140,7 +233,7 @@ mkdir -p "$TDIR/fakebin"
 printf '#!/bin/sh\n[ "$1" = -n -o "$1" = --mountpoint ] && echo /dev/nbd99\nexit 0\n' > "$TDIR/fakebin/findmnt"
 printf '#!/bin/sh\necho nbd99\nexit 0\n' > "$TDIR/fakebin/lsblk"
 chmod +x "$TDIR/fakebin/findmnt" "$TDIR/fakebin/lsblk"
-if PATH="$TDIR/fakebin:$PATH" "$STAGE/run-install.sh" --dry-run --device /dev/nbd99 2>&1 | grep -q 'USB stick'; then
+if PATH="$TDIR/fakebin:$PATH" "$STAGE/run-install.sh" --target alpine --dry-run --device /dev/nbd99 2>&1 | grep -q 'USB stick'; then
     : # expected refusal
 else
     echo "installer did not refuse the live stick"; exit 1

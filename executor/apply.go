@@ -543,8 +543,11 @@ func printPlan(actionsOut, lockOut string, gen int, root string) {
 			ops[i] = "partition_disk(wipe)" // install --force-wipe is visible in the plan
 		}
 		if ops[i] == "configure_repos" {
-			fmt.Printf("  repos: %s %s (%s)\n", field(a, "type"), field(a, "mirror"),
-				strings.Join(strList(a, "branches"), " "))
+			branchLabel := strings.Join(strList(a, "branches"), " ")
+			if field(a, "type") == "deb" {
+				branchLabel = field(a, "suite")
+			}
+			fmt.Printf("  repos: %s %s (%s)\n", field(a, "type"), field(a, "mirror"), branchLabel)
 		}
 	}
 	show := ops

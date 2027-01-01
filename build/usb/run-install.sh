@@ -24,26 +24,87 @@ set -eu
 PAYLOAD=$(cd "$(dirname "$0")" && pwd)
 KODOS=$PAYLOAD/bin/kodos
 
-# Flags the launcher itself needs: --config FILE overrides the staged
-# config/*-machine.lua default (any name, e.g. config/odin.lua), --device
-# feeds the self-stick guard below, --dry-run silences host apk installs.
+# Flags the launcher itself needs. Rotate retained arguments to the end so
+# stripping remains positional and preserves spaces/quoting exactly.
 CFG=""
+TARGET=""
 DRY=""
 DEVQ=""
 NETWORK_ONLY=""
-prev=""
-for a in "$@"; do
-    [ "$a" = "--dry-run" ] && DRY=1
-    [ "$a" = "--network-only" ] && NETWORK_ONLY=1
-    [ "$prev" = "--config" ] && CFG=$a
-    [ "$prev" = "--device" ] && DEVQ=$a
-    prev=$a
+remaining=$#
+while [ "$remaining" -gt 0 ]; do
+    case "$1" in
+        --target)
+            [ "$remaining" -gt 1 ] || { echo "ERROR: --target requires alpine, arch, or deb" >&2; exit 1; }
+            TARGET=$2
+            shift 2
+            remaining=$((remaining - 2))
+            ;;
+        --config)
+            [ "$remaining" -gt 1 ] || { echo "ERROR: $1 requires a value" >&2; exit 1; }
+            CFG=$2
+            shift 2
+            remaining=$((remaining - 2))
+            ;;
+        --device)
+            [ "$remaining" -gt 1 ] || { echo "ERROR: $1 requires a value" >&2; exit 1; }
+            DEVQ=$2
+            shift 2
+            set -- "$@" --device "$DEVQ"
+            remaining=$((remaining - 2))
+            ;;
+        --network-only)
+            NETWORK_ONLY=1
+            shift
+            remaining=$((remaining - 1))
+            ;;
+        *)
+            argument=$1
+            [ "$argument" != --dry-run ] || DRY=1
+            shift
+            set -- "$@" "$argument"
+            remaining=$((remaining - 1))
+            ;;
+    esac
 done
-[ -n "$CFG" ] || CFG=$(ls "$PAYLOAD"/config/*-machine.lua 2>/dev/null | head -1)
+
 [ -z "$DRY" ] || [ -z "$NETWORK_ONLY" ] || {
     echo "ERROR: cannot combine --dry-run with --network-only" >&2
     exit 1
 }
+[ -z "$CFG" ] || [ -z "$TARGET" ] || {
+    echo "ERROR: cannot combine --config with --target" >&2
+    exit 1
+}
+if [ -n "$TARGET" ]; then
+    case "$TARGET" in
+        alpine) CFG=$PAYLOAD/config/alpine-machine.lua ;;
+        arch) CFG=$PAYLOAD/config/arch-machine.lua ;;
+        deb) CFG=$PAYLOAD/config/debian-machine.lua ;;
+        *) echo "ERROR: unknown target '$TARGET' (expected alpine, arch, or deb)" >&2; exit 1 ;;
+    esac
+    if [ -z "$NETWORK_ONLY" ]; then
+        [ -f "$CFG" ] || { echo "ERROR: target config not found: $CFG" >&2; exit 1; }
+    fi
+elif [ -z "$CFG" ] && [ -z "$NETWORK_ONLY" ]; then
+    if [ -t 0 ]; then
+        printf 'Select target (1=alpine, 2=arch, 3=deb): '
+        IFS= read -r selection
+        case "$selection" in
+            1) CFG=$PAYLOAD/config/alpine-machine.lua ;;
+            2) CFG=$PAYLOAD/config/arch-machine.lua ;;
+            3) CFG=$PAYLOAD/config/debian-machine.lua ;;
+            *) echo "ERROR: invalid target selection" >&2; exit 1 ;;
+        esac
+    else
+        echo 'ERROR: select a target with --target alpine|arch|deb or provide --config FILE' >&2
+        exit 1
+    fi
+    [ -f "$CFG" ] || { echo "ERROR: target config not found: $CFG" >&2; exit 1; }
+fi
+if [ -z "$NETWORK_ONLY" ] && [ -n "$CFG" ]; then
+    [ -f "$CFG" ] || { echo "ERROR: config not found: $CFG" >&2; exit 1; }
+fi
 
 [ -x "$KODOS" ] || { echo "ERROR: no $KODOS (payload copied wrong?)"; exit 1; }
 
@@ -139,11 +200,85 @@ fi
 [ -f "$CFG" ] || { echo "ERROR: no --config FILE and no config/*-machine.lua in $PAYLOAD"; exit 1; }
 command -v blkid >/dev/null || { echo "ERROR: blkid missing (util-linux); boot the ALPINE standard stick, not some other stick"; exit 1; }
 
-# Arch target gates (live btrfs driver, sshd): read the repos type from the
-# config, do NOT key on the file name (odin 2026-12-07: config/odin.lua
-# style names silently skipped these under the arch-* name gate).
+# Backend gates come from the selected config's authoritative base type, not
+# from --target, the config filename, or unrelated type fields.
+BASE_TYPE=$(awk '
+function emit(token) {
+    if (token == "{") {
+        depth++
+        if (pending == "repos" && !repos) repos = depth
+        else if (pending == "base" && repos && depth == repos + 1) base = depth
+        pending = ""
+    } else if (token == "}") {
+        if (depth == base) base = 0
+        if (depth == repos) repos = 0
+        depth--
+        pending = ""
+    } else if (token == "=") {
+        want_value = 1
+    } else if (substr(token, 1, 1) == "\"") {
+        if (want_value && pending == "type" && base && depth == base) {
+            print substr(token, 2)
+            exit
+        }
+        want_value = 0
+    } else {
+        pending = token
+        want_value = 0
+    }
+}
+{
+    line = $0
+    for (i = 1; i <= length(line); i++) {
+        if (block_comment) {
+            rest = substr(line, i)
+            end_at = index(rest, "]]")
+            if (!end_at) break
+            i += end_at + 1
+            block_comment = 0
+            continue
+        }
+        c = substr(line, i, 1)
+        n = substr(line, i + 1, 1)
+        if (c == "-" && n == "-") {
+            if (substr(line, i, 4) == "--[[") {
+                block_comment = 1
+                i += 3
+                continue
+            }
+            break
+        }
+        if (c ~ /[[:space:]]/ || c == ",") continue
+        if (c == "\"" || c == "\047") {
+            quote = c
+            value = ""
+            for (i++; i <= length(line); i++) {
+                c = substr(line, i, 1)
+                if (c == "\\" && i < length(line)) {
+                    i++
+                    value = value substr(line, i, 1)
+                } else if (c == quote) {
+                    break
+                } else value = value c
+            }
+            emit("\"" value)
+        } else if (c == "{" || c == "}" || c == "=") {
+            emit(c)
+        } else if (c ~ /[[:alpha:]_]/) {
+            value = c
+            while (substr(line, i + 1, 1) ~ /[[:alnum:]_]/) {
+                value = value substr(line, ++i, 1)
+            }
+            emit(value)
+        }
+    }
+}' "$CFG")
 IS_ARCH=""
-if grep -q 'type *= *"arch"' "$CFG"; then IS_ARCH=1; fi
+IS_DEB=""
+IS_ALPINE=""
+[ "$BASE_TYPE" != arch ] || IS_ARCH=1
+[ "$BASE_TYPE" != deb ] || IS_DEB=1
+[ "$BASE_TYPE" != apk ] || IS_ALPINE=1
 
 # refuse to install onto the stick we are running from (dry-run too: it is
 # a config mistake worth catching early)
@@ -168,16 +303,26 @@ fi
 MISSING=""
 command -v parted    >/dev/null || MISSING="$MISSING parted"
 command -v mkfs.ext4 >/dev/null || MISSING="$MISSING e2fsprogs"
-command -v mkfs.btrfs >/dev/null || MISSING="$MISSING btrfs-progs"
+[ -z "$IS_ARCH" ] || command -v mkfs.btrfs >/dev/null || MISSING="$MISSING btrfs-progs"
 command -v lsblk     >/dev/null || MISSING="$MISSING util-linux"
 
-# userspace btrfs tools are useless without the kernel driver (Arch target
-# only: the Alpine layout is ext4). The standard ISO carries the full module
-# tree as /boot/modloop-<variant>; if boot still has no btrfs.ko, apk the
-# package matching the RUNNING kernel (variant and version both derive from
-# uname — network repos drift per Alpine point release; field round
-# 2026-12-05).
-if [ -n "$IS_ARCH" ] && ! modprobe btrfs >/dev/null 2>&1; then
+if [ -n "$MISSING" ] && [ -z "$DRY" ]; then
+    echo "installing from payload repo + mirror:$MISSING"
+    apk add --allow-untrusted \
+        --repository "$PAYLOAD/repo" \
+        --repository https://dl-cdn.alpinelinux.org/alpine/v3.24/main \
+        --repository https://dl-cdn.alpinelinux.org/alpine/v3.24/community \
+        $MISSING || { echo "ERROR: apk add$MISSING failed"; exit 1; }
+elif [ -n "$MISSING" ]; then
+    echo "WARN: dry-run would install live tools:$MISSING" >&2
+fi
+
+# Btrfs module preparation is Arch-only. The standard ISO carries the module
+# tree; if it is still unavailable, install the package matching the running
+# kernel and retry once.
+if [ -n "$IS_ARCH" ] && [ -n "$DRY" ]; then
+    echo "WARN: no kernel btrfs driver for $(uname -r) — btrfs mounts will fail" >&2
+elif [ -n "$IS_ARCH" ] && ! modprobe btrfs >/dev/null 2>&1; then
     . /etc/os-release
     KVER=v${VERSION_ID%.*}
     KVAR=$(uname -r | sed -nE 's/.*-(lts|virt)$/\1/p')
@@ -192,29 +337,13 @@ if [ -n "$IS_ARCH" ] && ! modprobe btrfs >/dev/null 2>&1; then
             --repository "https://dl-cdn.alpinelinux.org/alpine/$KVER/main" \
             "linux-$KVAR" || true
     modprobe btrfs >/dev/null 2>&1 ||
-        echo "WARN: no kernel btrfs driver for $(uname -r) — btrfs mounts will fail" >&2
-fi
-
-if [ -n "$MISSING" ] && [ -z "$DRY" ]; then
-    echo "installing from payload repo + mirror:$MISSING"
-    apk add --allow-untrusted \
-        --repository "$PAYLOAD/repo" \
-        --repository https://dl-cdn.alpinelinux.org/alpine/v3.24/main \
-        --repository https://dl-cdn.alpinelinux.org/alpine/v3.24/community \
-        $MISSING || { echo "ERROR: apk add$MISSING failed"; exit 1; }
-elif [ -n "$MISSING" ]; then
-    echo "WARN: dry-run would install live tools:$MISSING" >&2
-fi
-if [ -n "$IS_ARCH" ]; then
-    modprobe btrfs >/dev/null 2>&1 ||
         echo "WARN: kernel btrfs driver still missing (linux-virt version != $(uname -r)?)" >&2
+fi
 
-    # ---- live-host sshd: every install session remotely reachable ----
-    # (SKIP_SSHD=1 to opt out; needs LAN, which the install needs anyway.
-    # The Alpine stick starts no sshd — deliberate.)
-    if [ -z "$DRY" ] && [ -z "${SKIP_SSHD:-}" ]; then
-        sh "$PAYLOAD/arch-live-ssh.sh" || echo "WARN: live sshd setup failed; continuing on the console" >&2
-    fi
+# ---- live-host sshd: every install session remotely reachable ----
+# (SKIP_SSHD=1 to opt out; needs LAN, which the install needs anyway.)
+if [ -z "$DRY" ] && [ -z "${SKIP_SSHD:-}" ]; then
+    sh "$PAYLOAD/live-ssh.sh" || echo "WARN: live sshd setup failed; continuing on the console" >&2
 fi
 
 # ---- secrets: shipped sidecar, else prompt for root + install user ----

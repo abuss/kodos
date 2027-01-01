@@ -1,8 +1,8 @@
 #!/bin/sh
 # build/usb/mkinstall-iso.sh — build a single-file kodos install ISO.
 #
-#   TARGET=arch sh build/usb/mkinstall-iso.sh [out.iso]
-#     -> build/usb/iso/kodos-arch-install-<rel>.iso  (same remaster, arch payload)
+#   sh build/usb/mkinstall-iso.sh [alpine|arch] [out.iso]
+#     -> build/usb/iso/kodos-install-<rel>.iso (unified payload)
 #
 # The Alpine standard ISO re-mastered with xorriso, payload grafted at /kodos
 # (identical payload to mkinstall-usb.sh, staged by reusing its STAGE_ONLY
@@ -21,19 +21,17 @@ REL=${ALPINE_REL:-3.24.4}
 CACHE=$REPO/build/usb/iso
 BASE=$CACHE/alpine-standard-$REL-x86_64.iso
 URL=https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-standard-$REL-x86_64.iso
-TARGET=${TARGET:-alpine}
-case $TARGET in
-alpine) STAGE=${STAGE:-$REPO/build/usb/stage}
-        OUT=${1:-$CACHE/kodos-install-$REL.iso} ;;
-arch)   STAGE=${STAGE:-$REPO/build/usb/arch-stage}
-        OUT=${1:-$CACHE/kodos-arch-install-$REL.iso} ;;
+case "${1:-}" in
+    alpine|arch) shift ;;
 esac
+STAGE=${STAGE:-$REPO/build/usb/stage}
+OUT=${1:-$CACHE/kodos-install-$REL.iso}
 
 command -v xorriso >/dev/null || { echo "ERROR: xorriso needed on the host"; exit 1; }
 [ -s "$BASE" ] || { mkdir -p "$CACHE"; curl -f -o "$BASE" "$URL"; }
 
 # payload: the same staging the USB script does (also caches ISO + indexes)
-OUT=$STAGE STAGE_ONLY=1 sh "$REPO/build/usb/mkinstall-usb.sh" "$TARGET" >/dev/null
+OUT=$STAGE STAGE_ONLY=1 sh "$REPO/build/usb/mkinstall-usb.sh" >/dev/null
 echo "payload staged ($(du -sh "$STAGE" | cut -f1))"
 
 # boot info of the base ISO, verbatim (Alpine 3.24: isolinux BIOS + EFI

@@ -9,6 +9,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -76,6 +77,27 @@ func TestResolveConfig(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "must be *.lua") ||
 		!strings.Contains(err.Error(), notlua) {
 		t.Fatalf("non-.lua file: error %v must be %q naming the path", err, "config file must be *.lua: <path>")
+	}
+}
+
+func TestPrintPlanNamesDebSuite(t *testing.T) {
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	defer func() { os.Stdout = old }()
+
+	printPlan(`{"actions":[{"op":"configure_repos","type":"deb","mirror":"https://deb.invalid/debian","suite":"testing"}]}`,
+		`{"packages":{"base-files":{"version":"1"}}}`, 1, t.TempDir())
+	w.Close()
+	out, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "repos: deb https://deb.invalid/debian (testing)") {
+		t.Fatalf("dry-run repo summary lost Debian suite: %s", out)
 	}
 }
 
