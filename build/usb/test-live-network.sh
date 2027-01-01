@@ -12,8 +12,13 @@ printf 'KODOS-ARG:<%s>\n' "$@"
 EOF
 chmod +x "$TDIR/payload/bin/kodos"
 for config in alpine arch debian; do
+    case "$config" in
+        alpine) backend=apk ;;
+        arch) backend=arch ;;
+        debian) backend=deb ;;
+    esac
     cat > "$TDIR/payload/config/$config-machine.lua" <<EOF
-return { repos = { base = { type = "$config" } } }
+return { repos = { base = { type = "$backend" } } }
 EOF
 done
 printf '{}\n' > "$TDIR/payload/config/secrets.json"
@@ -72,6 +77,7 @@ exit 0
 EOF
 cat > "$TDIR/fakebin/modprobe" <<'EOF'
 #!/bin/sh
+printf 'modprobe:%s\n' "$*" >> "$NETWORK_LOG"
 exit 1
 EOF
 cat > "$TDIR/fakebin/uname" <<'EOF'
@@ -83,6 +89,9 @@ cat > "$TDIR/fakebin/apk" <<'EOF'
 printf 'apk:%s\n' "$*" >> "$NETWORK_LOG"
 exit 0
 EOF
+for tool in blkid parted mkfs.ext4 lsblk; do
+    printf '#!/bin/sh\nexit 0\n' > "$TDIR/fakebin/$tool"
+done
 chmod +x "$TDIR/fakebin"/*
 
 common_env="PATH=$TDIR/fakebin:$PATH NETWORK_LOG=$TDIR/network.log NETWORK_STATE=$TDIR/network.state ASSOCIATED_STATE=$TDIR/associated.state SKIP_SSHD=1 TARGET_ROOT=$TDIR/root VERSION_ID=3.24"
@@ -93,6 +102,32 @@ printf '%s\n' "$out" | grep -q 'KODOS-ARG:' || { echo 'FAIL: existing dry-run di
 printf '%s\n' "$out" | grep -q 'KODOS-ARG:<--dry-run>' || { echo 'FAIL: --dry-run was not forwarded'; exit 1; }
 printf '%s\n' "$out" | grep -q 'KODOS-ARG:<--config>' || { echo 'FAIL: --config was not forwarded'; exit 1; }
 [ ! -s "$TDIR/network.log" ] || { echo 'FAIL: dry-run mutated networking'; exit 1; }
+
+# Backend behavior is selected from the config, not its filename. Every
+# backend still delegates the same install command with the same payload.
+cat > "$TDIR/payload/live-ssh.sh" <<'EOF'
+#!/bin/sh
+printf 'SSH-STARTED\n' >> "$NETWORK_LOG"
+EOF
+chmod +x "$TDIR/payload/live-ssh.sh"
+backend_env="PATH=$TDIR/fakebin:$PATH NETWORK_LOG=$TDIR/network.log NETWORK_STATE=$TDIR/network.state ASSOCIATED_STATE=$TDIR/associated.state TARGET_ROOT=$TDIR/root VERSION_ID=3.24"
+for backend in arch apk deb; do
+    cfg="$TDIR/payload/config/synthetic-$backend.lua"
+    cat > "$cfg" <<EOF
+return { repos = { base = { type = "$backend" } } }
+EOF
+    rm -f "$TDIR/network.log" "$TDIR/network.state"
+    out=$(env $backend_env NET_MODE=ether sh "$TDIR/payload/run-install.sh" --config "$cfg" 2>&1)
+    printf '%s\n' "$out" | grep -q "KODOS-ARG:<$cfg>" || { echo "FAIL: $backend did not delegate selected config"; exit 1; }
+    printf '%s\n' "$out" | grep -q "KODOS-ARG:<$TDIR/payload/bin/kodos>" || { echo "FAIL: $backend did not delegate payload binary"; exit 1; }
+    grep -q '^SSH-STARTED$' "$TDIR/network.log" || { echo "FAIL: $backend did not start live SSH"; exit 1; }
+    if [ "$backend" = arch ]; then
+        grep -q '^modprobe:btrfs$' "$TDIR/network.log" || { echo 'FAIL: arch skipped Btrfs preparation'; exit 1; }
+    else
+        ! grep -q '^modprobe:btrfs$' "$TDIR/network.log" || { echo "FAIL: $backend ran Btrfs preparation"; exit 1; }
+    fi
+done
+rm -f "$TDIR/network.log"
 
 for target in alpine arch deb; do
     out=$(env $common_env NET_MODE=ether sh "$TDIR/payload/run-install.sh" --dry-run --target "$target" 2>&1)
@@ -107,10 +142,14 @@ for target in alpine arch deb; do
     ! printf '%s\n' "$out" | grep -q 'KODOS-ARG:<--target>' || {
         echo "FAIL: --target $target leaked to kodos install"; exit 1;
     }
+    ! grep -q '^modprobe:btrfs$' "$TDIR/network.log" 2>/dev/null || {
+        echo "FAIL: --dry-run $target loaded the Btrfs module"; exit 1;
+    }
     [ "$target" != arch ] || arch_out=$out
 done
 ! grep -q 'apk:' "$TDIR/network.log" 2>/dev/null || { echo 'FAIL: Arch dry-run invoked apk for kernel module'; exit 1; }
 printf '%s\n' "$arch_out" | grep -q 'WARN: no kernel btrfs driver' || { echo 'FAIL: Arch dry-run did not warn about missing btrfs driver'; exit 1; }
+rm -f "$TDIR/network.log"
 if env $common_env NET_MODE=ether sh "$TDIR/payload/run-install.sh" --dry-run \
         --config X --target deb > "$TDIR/config-target.out" 2>&1; then
     echo 'FAIL: --config and --target were accepted together'; exit 1
@@ -140,6 +179,7 @@ if env $common_env NET_MODE=ether sh "$TDIR/payload/run-install.sh" --dry-run --
 fi
 grep -q 'cannot combine' "$TDIR/dry-remote.out" || { echo 'FAIL: dry-run network-only error is unclear'; exit 1; }
 
+rm -f "$TDIR/network.log" "$TDIR/network.state"
 out=$(env $common_env NET_MODE=ether sh "$TDIR/payload/run-install.sh" --yes --target alpine 2>&1)
 grep -q 'ifconfig:eth0 up' "$TDIR/network.log" || { echo 'FAIL: ethernet was not brought up'; exit 1; }
 grep -q 'udhcpc:-n -q -i eth0' "$TDIR/network.log" || { echo 'FAIL: ethernet DHCP not attempted'; exit 1; }

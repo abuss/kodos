@@ -197,11 +197,14 @@ fi
 [ -f "$CFG" ] || { echo "ERROR: no --config FILE and no config/*-machine.lua in $PAYLOAD"; exit 1; }
 command -v blkid >/dev/null || { echo "ERROR: blkid missing (util-linux); boot the ALPINE standard stick, not some other stick"; exit 1; }
 
-# Arch target gates (live btrfs driver, sshd): read the repos type from the
-# config, do NOT key on the file name (odin 2026-12-07: config/odin.lua
-# style names silently skipped these under the arch-* name gate).
+# Backend gates come from the selected config's authoritative base type, not
+# from --target or the config filename.
 IS_ARCH=""
-if grep -q 'type *= *"arch"' "$CFG"; then IS_ARCH=1; fi
+IS_DEB=""
+IS_ALPINE=""
+grep -q 'type *= *"arch"' "$CFG" && IS_ARCH=1 || true
+grep -q 'type *= *"deb"' "$CFG" && IS_DEB=1 || true
+grep -q 'type *= *"apk"' "$CFG" && IS_ALPINE=1 || true
 
 # refuse to install onto the stick we are running from (dry-run too: it is
 # a config mistake worth catching early)
@@ -226,7 +229,7 @@ fi
 MISSING=""
 command -v parted    >/dev/null || MISSING="$MISSING parted"
 command -v mkfs.ext4 >/dev/null || MISSING="$MISSING e2fsprogs"
-command -v mkfs.btrfs >/dev/null || MISSING="$MISSING btrfs-progs"
+[ -z "$IS_ARCH" ] || command -v mkfs.btrfs >/dev/null || MISSING="$MISSING btrfs-progs"
 command -v lsblk     >/dev/null || MISSING="$MISSING util-linux"
 
 # userspace btrfs tools are useless without the kernel driver (Arch target
@@ -235,8 +238,10 @@ command -v lsblk     >/dev/null || MISSING="$MISSING util-linux"
 # package matching the RUNNING kernel (variant and version both derive from
 # uname — network repos drift per Alpine point release; field round
 # 2026-12-05).
-if [ -n "$IS_ARCH" ] && ! modprobe btrfs >/dev/null 2>&1; then
-    if [ -z "$DRY" ]; then
+if [ -n "$IS_ARCH" ]; then
+    if [ -n "$DRY" ]; then
+        echo "WARN: no kernel btrfs driver for $(uname -r) — btrfs mounts will fail" >&2
+    elif ! modprobe btrfs >/dev/null 2>&1; then
         . /etc/os-release
         KVER=v${VERSION_ID%.*}
         KVAR=$(uname -r | sed -nE 's/.*-(lts|virt)$/\1/p')
@@ -250,8 +255,8 @@ if [ -n "$IS_ARCH" ] && ! modprobe btrfs >/dev/null 2>&1; then
             apk add --allow-untrusted \
                 --repository "https://dl-cdn.alpinelinux.org/alpine/$KVER/main" \
                 "linux-$KVAR" || true
+        echo "WARN: no kernel btrfs driver for $(uname -r) — btrfs mounts will fail" >&2
     fi
-    echo "WARN: no kernel btrfs driver for $(uname -r) — btrfs mounts will fail" >&2
 fi
 
 if [ -n "$MISSING" ] && [ -z "$DRY" ]; then
@@ -264,16 +269,15 @@ if [ -n "$MISSING" ] && [ -z "$DRY" ]; then
 elif [ -n "$MISSING" ]; then
     echo "WARN: dry-run would install live tools:$MISSING" >&2
 fi
-if [ -n "$IS_ARCH" ]; then
+if [ -n "$IS_ARCH" ] && [ -z "$DRY" ]; then
     modprobe btrfs >/dev/null 2>&1 ||
         echo "WARN: kernel btrfs driver still missing (linux-virt version != $(uname -r)?)" >&2
+fi
 
-    # ---- live-host sshd: every install session remotely reachable ----
-    # (SKIP_SSHD=1 to opt out; needs LAN, which the install needs anyway.
-    # The Alpine stick starts no sshd — deliberate.)
-    if [ -z "$DRY" ] && [ -z "${SKIP_SSHD:-}" ]; then
-        sh "$PAYLOAD/live-ssh.sh" || echo "WARN: live sshd setup failed; continuing on the console" >&2
-    fi
+# ---- live-host sshd: every install session remotely reachable ----
+# (SKIP_SSHD=1 to opt out; needs LAN, which the install needs anyway.)
+if [ -z "$DRY" ] && [ -z "${SKIP_SSHD:-}" ]; then
+    sh "$PAYLOAD/live-ssh.sh" || echo "WARN: live sshd setup failed; continuing on the console" >&2
 fi
 
 # ---- secrets: shipped sidecar, else prompt for root + install user ----
