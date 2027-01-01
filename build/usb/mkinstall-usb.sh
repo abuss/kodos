@@ -34,7 +34,9 @@ DEV=${1:-}
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 REL=${ALPINE_REL:-3.24.4}
-CACHE=$REPO/build/usb/iso
+CACHE=${APK_CACHE:-$REPO/build/usb/iso}
+APK_MIRROR=https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64
+APK_TOOL=${APK_TOOL:-$REPO/vm/apk-tools-static}
 RUN=run-install.sh
 OUT=${OUT:-$REPO/build/usb/stage}
 LIVE_APKS="parted util-linux e2fsprogs btrfs-progs git openssh wpa_supplicant"
@@ -44,13 +46,22 @@ CONFIRM_MSG="ALL DATA ON $DEV WILL BE DESTROYED (unified kodos install USB, Alpi
 # These apks equip the ALPINE LIVE HOST (parted/lsblk/mkfs.* for the
 # executor's storage ops). They are never installed on any target.
 stage_live_apks() {
-    mkdir -p "$OUT/repo/x86_64"
-    # build-cache index (pins the live-host tool apks below); not shipped
-    [ -s "$CACHE/main-324.apkindex" ] || {
-        mkdir -p "$CACHE"
-        curl -sf "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/APKINDEX.tar.gz" \
-            | tar -xzO APKINDEX > "$CACHE/main-324.apkindex"
+    mkdir -p "$OUT/repo/x86_64" "$CACHE"
+    # Always refresh the index: a cached snapshot can pin package versions the
+    # mirror has rotated out, and the old trust-if-present check died silently
+    # on the resulting 404s (field round 2027-01-01: "looks like it does nothing").
+    echo "fetching Alpine package index..."
+    curl -sSf "$APK_MIRROR/APKINDEX.tar.gz" -o "$CACHE/APKINDEX.tar.gz.tmp" || {
+        echo "ERROR: cannot fetch Alpine package index from $APK_MIRROR" >&2
+        exit 1
     }
+    tar -xzf "$CACHE/APKINDEX.tar.gz.tmp" -O APKINDEX > "$CACHE/main-324.apkindex.tmp" || {
+        echo "ERROR: downloaded index is not a valid APKINDEX archive" >&2
+        rm -f "$CACHE/APKINDEX.tar.gz.tmp"
+        exit 1
+    }
+    mv "$CACHE/main-324.apkindex.tmp" "$CACHE/main-324.apkindex"
+    rm -f "$CACHE/APKINDEX.tar.gz.tmp"
     CLOSURE=$(awk -v requested="$LIVE_APKS" '
         function name(token) { sub(/[<>=~].*$/, "", token); return token }
         function resolve(dep,    i, provider, parts) {
@@ -101,26 +112,38 @@ stage_live_apks() {
         }
     ' "$CACHE/main-324.apkindex" | sort)
     [ -n "$CLOSURE" ] || { echo "ERROR: live APK dependency closure is empty" >&2; exit 1; }
-    printf '%s\n' "$CLOSURE" | while read -r pk pv; do
-        [ -s "$CACHE/$pk-$pv.apk" ] || {
-            mkdir -p "$CACHE"
-            curl -sf "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/$pk-$pv.apk" \
-                -o "$CACHE/$pk-$pv.apk"
-        }
+    # plain redirect, not a pipe: a fetch failure must abort the script, not
+    # just the subshell a pipeline would silently swallow (the old silent 404)
+    printf '%s\n' "$CLOSURE" > "$OUT/.closure"
+    while read -r pk pv; do
+        if [ ! -s "$CACHE/$pk-$pv.apk" ]; then
+            echo "fetching $pk-$pv.apk..."
+            curl -sSf "$APK_MIRROR/$pk-$pv.apk" -o "$CACHE/$pk-$pv.apk.tmp" || {
+                echo "ERROR: cannot fetch $pk-$pv.apk from $APK_MIRROR" >&2
+                exit 1
+            }
+            mv "$CACHE/$pk-$pv.apk.tmp" "$CACHE/$pk-$pv.apk"
+        fi
         cp "$CACHE/$pk-$pv.apk" "$OUT/repo/x86_64/"
-    done
+    done < "$OUT/.closure"
+    rm -f "$OUT/.closure"
     # payload-local index over exactly what we ship (live-host tools only)
-    "$REPO/vm/apk-tools-static" index --allow-untrusted --no-warnings \
+    "$APK_TOOL" index --allow-untrusted --no-warnings \
         -o "$OUT/repo/x86_64/APKINDEX.tar.gz" "$OUT"/repo/x86_64/*.apk
 }
 
 stage_payload() {
-    rm -rf "$OUT"
+    rm -rf "$OUT" 2>/dev/null || {
+        echo "ERROR: cannot clear $OUT (root-owned leftover? try: sudo rm -rf $OUT)" >&2
+        exit 1
+    }
     mkdir -p "$OUT/bin" "$OUT/config"
+    echo "stage: building kodos executor..."
     (cd "$REPO/executor" && CGO_ENABLED=0 go build -o "$OUT/bin/kodos" .)
     # kodos itself is this static binary — no kodos.apk, no repo needed to
     # deliver it (same on both media). The repo above carries only the
     # live installer host's tools.
+    echo "stage: copying target configs and launcher..."
     cp "$REPO/build/usb/config/alpine-machine.lua" \
        "$REPO/build/usb/arch-config/arch-machine.lua" \
        "$REPO/build/usb/deb-config/debian-machine.lua" "$OUT/config/"
@@ -131,12 +154,14 @@ stage_payload() {
     find "$OUT" -mindepth 1 -maxdepth 2 | sort
 }
 
-stage_payload
 if [ -n "${STAGE_ONLY:-}" ]; then
+    stage_payload
     echo "STAGE_ONLY: no device touched"
     exit 0
 fi
 
+# validate the device and confirm BEFORE the expensive build: a typo'd device
+# or a changed mind must not cost minutes of staging first
 [ -b "$DEV" ] || { echo "usage: $0 [alpine|arch] /dev/sdX  (the WHOLE USB stick; it is erased)"; exit 2; }
 if lsblk -n -o MOUNTPOINT "$DEV" 2>/dev/null | grep -q '[^[:space:]]'; then
     echo "ERROR: $DEV (or a partition of it) is mounted. Not the stick you mean?"
@@ -145,9 +170,10 @@ fi
 
 echo "$CONFIRM_MSG"
 printf 'type the device name to confirm: '
-read -r CONFIRM
+read -r CONFIRM || { echo; echo "ERROR: no confirmation input (interactive terminal required)" >&2; exit 1; }
 [ "$CONFIRM" = "$DEV" ] || { echo "not confirmed; aborted"; exit 1; }
 
+stage_payload
 sh "$(dirname "$0")/mkinstall-iso.sh"
 [ -s "$KISO" ] || { echo "ERROR: mkinstall-iso.sh produced no $KISO"; exit 1; }
 echo "dd $KISO -> $DEV"
