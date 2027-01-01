@@ -80,7 +80,9 @@ if [ -n "$TARGET" ]; then
         deb) CFG=$PAYLOAD/config/debian-machine.lua ;;
         *) echo "ERROR: unknown target '$TARGET' (expected alpine, arch, or deb)" >&2; exit 1 ;;
     esac
-    [ -f "$CFG" ] || { echo "ERROR: target config not found: $CFG" >&2; exit 1; }
+    if [ -z "$NETWORK_ONLY" ]; then
+        [ -f "$CFG" ] || { echo "ERROR: target config not found: $CFG" >&2; exit 1; }
+    fi
 elif [ -z "$CFG" ] && [ -z "$NETWORK_ONLY" ]; then
     if [ -t 0 ]; then
         printf 'Select target (1=alpine, 2=arch, 3=deb): '
@@ -234,21 +236,22 @@ command -v lsblk     >/dev/null || MISSING="$MISSING util-linux"
 # uname — network repos drift per Alpine point release; field round
 # 2026-12-05).
 if [ -n "$IS_ARCH" ] && ! modprobe btrfs >/dev/null 2>&1; then
-    . /etc/os-release
-    KVER=v${VERSION_ID%.*}
-    KVAR=$(uname -r | sed -nE 's/.*-(lts|virt)$/\1/p')
-    [ -n "$KVAR" ] || KVAR=lts
-    KREL=$(uname -r | sed -E 's/^([0-9.]+)-([0-9]+)-(lts|virt)$/\1-r\2/')
-    echo "installing live kernel modules: linux-$KVAR=$KREL"
-    apk add --allow-untrusted \
-        --repository "$PAYLOAD/repo" \
-        --repository "https://dl-cdn.alpinelinux.org/alpine/$KVER/main" \
-        "linux-$KVAR=$KREL" 2>/dev/null ||
+    if [ -z "$DRY" ]; then
+        . /etc/os-release
+        KVER=v${VERSION_ID%.*}
+        KVAR=$(uname -r | sed -nE 's/.*-(lts|virt)$/\1/p')
+        [ -n "$KVAR" ] || KVAR=lts
+        KREL=$(uname -r | sed -E 's/^([0-9.]+)-([0-9]+)-(lts|virt)$/\1-r\2/')
+        echo "installing live kernel modules: linux-$KVAR=$KREL"
         apk add --allow-untrusted \
+            --repository "$PAYLOAD/repo" \
             --repository "https://dl-cdn.alpinelinux.org/alpine/$KVER/main" \
-            "linux-$KVAR" || true
-    modprobe btrfs >/dev/null 2>&1 ||
-        echo "WARN: no kernel btrfs driver for $(uname -r) — btrfs mounts will fail" >&2
+            "linux-$KVAR=$KREL" 2>/dev/null ||
+            apk add --allow-untrusted \
+                --repository "https://dl-cdn.alpinelinux.org/alpine/$KVER/main" \
+                "linux-$KVAR" || true
+    fi
+    echo "WARN: no kernel btrfs driver for $(uname -r) — btrfs mounts will fail" >&2
 fi
 
 if [ -n "$MISSING" ] && [ -z "$DRY" ]; then

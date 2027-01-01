@@ -70,9 +70,22 @@ printf 'wpa:%s\n' "$*" >> "$NETWORK_LOG"
 ( sleep 1; : > "$ASSOCIATED_STATE" ) &
 exit 0
 EOF
+cat > "$TDIR/fakebin/modprobe" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+cat > "$TDIR/fakebin/uname" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = -r ]; then echo '6.12.0-1-lts'; else echo Alpine; fi
+EOF
+cat > "$TDIR/fakebin/apk" <<'EOF'
+#!/bin/sh
+printf 'apk:%s\n' "$*" >> "$NETWORK_LOG"
+exit 0
+EOF
 chmod +x "$TDIR/fakebin"/*
 
-common_env="PATH=$TDIR/fakebin:$PATH NETWORK_LOG=$TDIR/network.log NETWORK_STATE=$TDIR/network.state ASSOCIATED_STATE=$TDIR/associated.state SKIP_SSHD=1 TARGET_ROOT=$TDIR/root"
+common_env="PATH=$TDIR/fakebin:$PATH NETWORK_LOG=$TDIR/network.log NETWORK_STATE=$TDIR/network.state ASSOCIATED_STATE=$TDIR/associated.state SKIP_SSHD=1 TARGET_ROOT=$TDIR/root VERSION_ID=3.24"
 
 rm -f "$TDIR/network.log" "$TDIR/network.state"
 out=$(env $common_env NET_MODE=ether sh "$TDIR/payload/run-install.sh" --dry-run --config "$TDIR/payload/config/alpine-machine.lua" 2>&1)
@@ -94,7 +107,10 @@ for target in alpine arch deb; do
     ! printf '%s\n' "$out" | grep -q 'KODOS-ARG:<--target>' || {
         echo "FAIL: --target $target leaked to kodos install"; exit 1;
     }
+    [ "$target" != arch ] || arch_out=$out
 done
+! grep -q 'apk:' "$TDIR/network.log" 2>/dev/null || { echo 'FAIL: Arch dry-run invoked apk for kernel module'; exit 1; }
+printf '%s\n' "$arch_out" | grep -q 'WARN: no kernel btrfs driver' || { echo 'FAIL: Arch dry-run did not warn about missing btrfs driver'; exit 1; }
 if env $common_env NET_MODE=ether sh "$TDIR/payload/run-install.sh" --dry-run \
         --config X --target deb > "$TDIR/config-target.out" 2>&1; then
     echo 'FAIL: --config and --target were accepted together'; exit 1
@@ -147,12 +163,6 @@ grep -q 'udhcpc:-n -q -i wlan0' "$TDIR/network.log" || { echo 'FAIL: Wi-Fi DHCP 
 
 # --network-only is the remote-config handoff: connect, expose SSH, and do
 # not invoke kodos install.
-cat > "$TDIR/fakebin/apk" <<'EOF'
-#!/bin/sh
-printf 'apk:%s\n' "$*" >> "$NETWORK_LOG"
-exit 0
-EOF
-chmod +x "$TDIR/fakebin/apk"
 cat > "$TDIR/payload/live-ssh.sh" <<'EOF'
 #!/bin/sh
 echo SSH-STARTED >> "$NETWORK_LOG"
@@ -164,6 +174,16 @@ env $common_env NET_MODE=ether sh "$TDIR/payload/run-install.sh" --network-only 
 grep -q 'SSH-STARTED' "$TDIR/network.log" || { echo 'FAIL: --network-only did not start SSH'; exit 1; }
 grep -q 'Copy a config with scp' "$TDIR/remote.out" || { echo 'FAIL: --network-only has no handoff message'; exit 1; }
 ! grep -q 'KODOS-ARG:' "$TDIR/remote.out" || { echo 'FAIL: --network-only invoked installer'; exit 1; }
+for target in alpine arch deb; do
+    rm -f "$TDIR/payload/config/$(case "$target" in deb) echo debian ;; *) echo "$target" ;; esac)-machine.lua"
+    rm -f "$TDIR/network.log"
+    : > "$TDIR/network.state"
+    env $common_env NET_MODE=ether sh "$TDIR/payload/run-install.sh" --network-only --target "$target" > "$TDIR/remote-$target.out" 2>&1 || {
+        echo "FAIL: --network-only --target $target required a staged config"; exit 1;
+    }
+    grep -q 'SSH-STARTED' "$TDIR/network.log" || { echo "FAIL: --network-only --target $target did not start SSH"; exit 1; }
+    ! grep -q 'KODOS-ARG:' "$TDIR/remote-$target.out" || { echo "FAIL: --network-only --target $target invoked installer"; exit 1; }
+done
 
 # live SSH auth mode is explicit and repeatable: a key run must replace old
 # files, a later password run must re-enable passwords, and a live daemon is
