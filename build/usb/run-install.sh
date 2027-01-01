@@ -40,14 +40,17 @@ while [ "$remaining" -gt 0 ]; do
             shift 2
             remaining=$((remaining - 2))
             ;;
-        --config|--device)
+        --config)
             [ "$remaining" -gt 1 ] || { echo "ERROR: $1 requires a value" >&2; exit 1; }
-            option=$1
-            value=$2
-            [ "$option" != --config ] || CFG=$value
-            [ "$option" != --device ] || DEVQ=$value
+            CFG=$2
             shift 2
-            set -- "$@" "$option" "$value"
+            remaining=$((remaining - 2))
+            ;;
+        --device)
+            [ "$remaining" -gt 1 ] || { echo "ERROR: $1 requires a value" >&2; exit 1; }
+            DEVQ=$2
+            shift 2
+            set -- "$@" --device "$DEVQ"
             remaining=$((remaining - 2))
             ;;
         --network-only)

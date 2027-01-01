@@ -100,7 +100,15 @@ rm -f "$TDIR/network.log" "$TDIR/network.state"
 out=$(env $common_env NET_MODE=ether sh "$TDIR/payload/run-install.sh" --dry-run --config "$TDIR/payload/config/alpine-machine.lua" 2>&1)
 printf '%s\n' "$out" | grep -q 'KODOS-ARG:' || { echo 'FAIL: existing dry-run did not delegate'; exit 1; }
 printf '%s\n' "$out" | grep -q 'KODOS-ARG:<--dry-run>' || { echo 'FAIL: --dry-run was not forwarded'; exit 1; }
-printf '%s\n' "$out" | grep -q 'KODOS-ARG:<--config>' || { echo 'FAIL: --config was not forwarded'; exit 1; }
+[ "$(printf '%s\n' "$out" | grep -c 'KODOS-ARG:<--config>')" -eq 1 ] || {
+    echo 'FAIL: --config was not forwarded exactly once'; exit 1;
+}
+printf '%s\n' "$out" | grep -q "KODOS-ARG:<$TDIR/payload/config/alpine-machine.lua>" || {
+    echo 'FAIL: selected --config value did not win'; exit 1;
+}
+[ "$(printf '%s\n' "$out" | grep -c "$TDIR/payload/config/alpine-machine.lua")" -eq 1 ] || {
+    echo 'FAIL: selected --config value was duplicated'; exit 1;
+}
 [ ! -s "$TDIR/network.log" ] || { echo 'FAIL: dry-run mutated networking'; exit 1; }
 
 # Backend behavior is selected from the config, not its filename. Every

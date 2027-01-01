@@ -104,7 +104,8 @@ done
 }
 [ ! -e "$STAGE/arch-live-ssh.sh" ] || { echo "FAIL: stage has target-specific SSH script"; exit 1; }
 [ ! -e "$STAGE/README-arch.md" ] || { echo "FAIL: stage has target-specific README"; exit 1; }
-for pkg in parted util-linux e2fsprogs btrfs-progs git openssh wpa_supplicant; do
+for pkg in parted util-linux e2fsprogs btrfs-progs git openssh wpa_supplicant \
+        musl libcrypto3 libssl3 dbus-libs libnl3 pcsc-lite; do
     find "$STAGE/repo/x86_64" -maxdepth 1 -name "$pkg-*.apk" | grep -q . || {
         echo "FAIL: live $pkg apk is not staged"; exit 1;
     }

@@ -51,10 +51,57 @@ stage_live_apks() {
         curl -sf "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/APKINDEX.tar.gz" \
             | tar -xzO APKINDEX > "$CACHE/main-324.apkindex"
     }
-    for pk in $LIVE_APKS; do
-        pv=$(awk -v p="$pk" '$0=="P:"p{f=1} f&&/^V:/{print substr($0,3); exit}' \
-            "$CACHE/main-324.apkindex")
-        [ -n "$pv" ] || { echo "ERROR: $pk missing from Alpine index snapshot" >&2; exit 1; }
+    CLOSURE=$(awk -v requested="$LIVE_APKS" '
+        function name(token) { sub(/[<>=~].*$/, "", token); return token }
+        function resolve(dep,    i, provider, parts) {
+            dep = name(dep)
+            if (substr(dep, 1, 1) == "!") return
+            if (provider_for[dep]) {
+                provider = provider_for[dep]
+            } else if (version[dep]) {
+                provider = dep
+            } else if (dep ~ /^(cmd:|so:)/) {
+                print "ERROR: unsatisfied live APK dependency " dep > "/dev/stderr"
+                failed = 1
+                return
+            } else {
+                print "ERROR: missing live APK package " dep > "/dev/stderr"
+                failed = 1
+                return
+            }
+            if (wanted[provider]) return
+            wanted[provider] = 1
+            split(depends[provider], parts, " ")
+            for (i in parts) if (parts[i] != "") resolve(parts[i])
+        }
+        BEGIN {
+            RS = ""
+            FS = "\n"
+            split(requested, roots, " ")
+        }
+        {
+            pkg = ver = deps = provides = ""
+            for (i = 1; i <= NF; i++) {
+                if ($i ~ /^P:/) pkg = substr($i, 3)
+                else if ($i ~ /^V:/) ver = substr($i, 3)
+                else if ($i ~ /^D:/) deps = substr($i, 3)
+                else if ($i ~ /^p:/) provides = substr($i, 3)
+            }
+            if (pkg == "") next
+            version[pkg] = ver
+            depends[pkg] = deps
+            delete offered
+            split(provides, offered, " ")
+            for (i in offered) if (offered[i] != "") provider_for[name(offered[i])] = pkg
+        }
+        END {
+            for (i in roots) if (roots[i] != "") resolve(roots[i])
+            if (failed) exit 1
+            for (pkg in wanted) print pkg " " version[pkg]
+        }
+    ' "$CACHE/main-324.apkindex" | sort)
+    [ -n "$CLOSURE" ] || { echo "ERROR: live APK dependency closure is empty" >&2; exit 1; }
+    printf '%s\n' "$CLOSURE" | while read -r pk pv; do
         [ -s "$CACHE/$pk-$pv.apk" ] || {
             mkdir -p "$CACHE"
             curl -sf "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/$pk-$pv.apk" \
