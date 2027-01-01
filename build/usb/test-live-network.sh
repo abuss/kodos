@@ -113,8 +113,26 @@ chmod +x "$TDIR/payload/live-ssh.sh"
 backend_env="PATH=$TDIR/fakebin:$PATH NETWORK_LOG=$TDIR/network.log NETWORK_STATE=$TDIR/network.state ASSOCIATED_STATE=$TDIR/associated.state TARGET_ROOT=$TDIR/root VERSION_ID=3.24"
 for backend in arch apk deb; do
     cfg="$TDIR/payload/config/synthetic-$backend.lua"
+    case "$backend" in
+        arch) misleading_type=deb ;;
+        *) misleading_type=arch ;;
+    esac
     cat > "$cfg" <<EOF
-return { repos = { base = { type = "$backend" } } }
+-- unrelated type = "arch" must not select the backend
+--[[ misleading block comment
+repos = { base = { type = "arch" } }
+]]
+return {
+  note = 'type = "arch" and braces = { }',
+  repos = {
+    base = {
+      -- type = "arch"
+      type = "$backend",
+      mirror = { type = "$misleading_type" },
+    },
+  },
+  storage = { type = "$misleading_type" },
+}
 EOF
     rm -f "$TDIR/network.log" "$TDIR/network.state"
     out=$(env $backend_env NET_MODE=ether sh "$TDIR/payload/run-install.sh" --config "$cfg" 2>&1)

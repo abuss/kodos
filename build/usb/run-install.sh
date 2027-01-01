@@ -198,13 +198,84 @@ fi
 command -v blkid >/dev/null || { echo "ERROR: blkid missing (util-linux); boot the ALPINE standard stick, not some other stick"; exit 1; }
 
 # Backend gates come from the selected config's authoritative base type, not
-# from --target or the config filename.
+# from --target, the config filename, or unrelated type fields.
+BASE_TYPE=$(awk '
+function emit(token) {
+    if (token == "{") {
+        depth++
+        if (pending == "repos" && !repos) repos = depth
+        else if (pending == "base" && repos && depth == repos + 1) base = depth
+        pending = ""
+    } else if (token == "}") {
+        if (depth == base) base = 0
+        if (depth == repos) repos = 0
+        depth--
+        pending = ""
+    } else if (token == "=") {
+        want_value = 1
+    } else if (substr(token, 1, 1) == "\"") {
+        if (want_value && pending == "type" && base && depth == base) {
+            print substr(token, 2)
+            exit
+        }
+        want_value = 0
+    } else {
+        pending = token
+        want_value = 0
+    }
+}
+{
+    line = $0
+    for (i = 1; i <= length(line); i++) {
+        if (block_comment) {
+            rest = substr(line, i)
+            end_at = index(rest, "]]")
+            if (!end_at) break
+            i += end_at + 1
+            block_comment = 0
+            continue
+        }
+        c = substr(line, i, 1)
+        n = substr(line, i + 1, 1)
+        if (c == "-" && n == "-") {
+            if (substr(line, i, 4) == "--[[") {
+                block_comment = 1
+                i += 3
+                continue
+            }
+            break
+        }
+        if (c ~ /[[:space:]]/ || c == ",") continue
+        if (c == "\"" || c == "\047") {
+            quote = c
+            value = ""
+            for (i++; i <= length(line); i++) {
+                c = substr(line, i, 1)
+                if (c == "\\" && i < length(line)) {
+                    i++
+                    value = value substr(line, i, 1)
+                } else if (c == quote) {
+                    break
+                } else value = value c
+            }
+            emit("\"" value)
+        } else if (c == "{" || c == "}" || c == "=") {
+            emit(c)
+        } else if (c ~ /[[:alpha:]_]/) {
+            value = c
+            while (substr(line, i + 1, 1) ~ /[[:alnum:]_]/) {
+                value = value substr(line, ++i, 1)
+            }
+            emit(value)
+        }
+    }
+}' "$CFG")
 IS_ARCH=""
 IS_DEB=""
 IS_ALPINE=""
-grep -q 'type *= *"arch"' "$CFG" && IS_ARCH=1 || true
-grep -q 'type *= *"deb"' "$CFG" && IS_DEB=1 || true
-grep -q 'type *= *"apk"' "$CFG" && IS_ALPINE=1 || true
+[ "$BASE_TYPE" != arch ] || IS_ARCH=1
+[ "$BASE_TYPE" != deb ] || IS_DEB=1
+[ "$BASE_TYPE" != apk ] || IS_ALPINE=1
 
 # refuse to install onto the stick we are running from (dry-run too: it is
 # a config mistake worth catching early)
@@ -232,33 +303,6 @@ command -v mkfs.ext4 >/dev/null || MISSING="$MISSING e2fsprogs"
 [ -z "$IS_ARCH" ] || command -v mkfs.btrfs >/dev/null || MISSING="$MISSING btrfs-progs"
 command -v lsblk     >/dev/null || MISSING="$MISSING util-linux"
 
-# userspace btrfs tools are useless without the kernel driver (Arch target
-# only: the Alpine layout is ext4). The standard ISO carries the full module
-# tree as /boot/modloop-<variant>; if boot still has no btrfs.ko, apk the
-# package matching the RUNNING kernel (variant and version both derive from
-# uname — network repos drift per Alpine point release; field round
-# 2026-12-05).
-if [ -n "$IS_ARCH" ]; then
-    if [ -n "$DRY" ]; then
-        echo "WARN: no kernel btrfs driver for $(uname -r) — btrfs mounts will fail" >&2
-    elif ! modprobe btrfs >/dev/null 2>&1; then
-        . /etc/os-release
-        KVER=v${VERSION_ID%.*}
-        KVAR=$(uname -r | sed -nE 's/.*-(lts|virt)$/\1/p')
-        [ -n "$KVAR" ] || KVAR=lts
-        KREL=$(uname -r | sed -E 's/^([0-9.]+)-([0-9]+)-(lts|virt)$/\1-r\2/')
-        echo "installing live kernel modules: linux-$KVAR=$KREL"
-        apk add --allow-untrusted \
-            --repository "$PAYLOAD/repo" \
-            --repository "https://dl-cdn.alpinelinux.org/alpine/$KVER/main" \
-            "linux-$KVAR=$KREL" 2>/dev/null ||
-            apk add --allow-untrusted \
-                --repository "https://dl-cdn.alpinelinux.org/alpine/$KVER/main" \
-                "linux-$KVAR" || true
-        echo "WARN: no kernel btrfs driver for $(uname -r) — btrfs mounts will fail" >&2
-    fi
-fi
-
 if [ -n "$MISSING" ] && [ -z "$DRY" ]; then
     echo "installing from payload repo + mirror:$MISSING"
     apk add --allow-untrusted \
@@ -269,7 +313,26 @@ if [ -n "$MISSING" ] && [ -z "$DRY" ]; then
 elif [ -n "$MISSING" ]; then
     echo "WARN: dry-run would install live tools:$MISSING" >&2
 fi
-if [ -n "$IS_ARCH" ] && [ -z "$DRY" ]; then
+
+# Btrfs module preparation is Arch-only. The standard ISO carries the module
+# tree; if it is still unavailable, install the package matching the running
+# kernel and retry once.
+if [ -n "$IS_ARCH" ] && [ -n "$DRY" ]; then
+    echo "WARN: no kernel btrfs driver for $(uname -r) — btrfs mounts will fail" >&2
+elif [ -n "$IS_ARCH" ] && ! modprobe btrfs >/dev/null 2>&1; then
+    . /etc/os-release
+    KVER=v${VERSION_ID%.*}
+    KVAR=$(uname -r | sed -nE 's/.*-(lts|virt)$/\1/p')
+    [ -n "$KVAR" ] || KVAR=lts
+    KREL=$(uname -r | sed -E 's/^([0-9.]+)-([0-9]+)-(lts|virt)$/\1-r\2/')
+    echo "installing live kernel modules: linux-$KVAR=$KREL"
+    apk add --allow-untrusted \
+        --repository "$PAYLOAD/repo" \
+        --repository "https://dl-cdn.alpinelinux.org/alpine/$KVER/main" \
+        "linux-$KVAR=$KREL" 2>/dev/null ||
+        apk add --allow-untrusted \
+            --repository "https://dl-cdn.alpinelinux.org/alpine/$KVER/main" \
+            "linux-$KVAR" || true
     modprobe btrfs >/dev/null 2>&1 ||
         echo "WARN: kernel btrfs driver still missing (linux-virt version != $(uname -r)?)" >&2
 fi
