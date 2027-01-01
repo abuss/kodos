@@ -155,8 +155,7 @@ printf '%s\n' "$DRY" | grep -q 'dl-cdn.alpinelinux.org' || {
 # managers visible as sentinels: a Debian dry-run must not execute apt/dpkg.
 DEB_FAKEBIN=$TDIR/debian-fakebin
 DEB_MIRROR=$TDIR/debian-mirror
-DEB_CFGDIR=$TDIR/debian-config
-mkdir -p "$DEB_FAKEBIN" "$DEB_CFGDIR"
+mkdir -p "$DEB_FAKEBIN"
 rm -rf "$DEB_MIRROR"
 for tool in apt apt-get dpkg; do
     printf '#!/bin/sh\necho "target package manager executed: %s" >&2\nexit 91\n' "$tool" > "$DEB_FAKEBIN/$tool"
@@ -165,30 +164,33 @@ done
 # A local static index keeps this media test deterministic while exercising
 # the real deb index parser and closure resolver through the staged launcher.
 : > "$TDIR/debian-Packages"
+DEB_DEP=media-transitive-dep
+DEB_REQUESTED=$(jq -r '.actions[] | select(.op=="install_packages") | .names | length' "$DEB_IR")
 jq -r '.actions[] | select(.op=="install_packages") | .names[]' "$DEB_IR" | while IFS= read -r pkg; do
-    printf 'Package: %s\nVersion: 1\nFilename: pool/main/%s.deb\nSHA256: deadbeef\n\n' "$pkg" "$pkg" \
-        >> "$TDIR/debian-Packages"
+    depends=""
+    [ "$pkg" != sudo ] || depends="Depends: $DEB_DEP"
+    printf 'Package: %s\nVersion: 1\nFilename: pool/main/%s.deb\nSHA256: deadbeef\n%s\n\n' \
+        "$pkg" "$pkg" "$depends" >> "$TDIR/debian-Packages"
 done
+printf 'Package: %s\nVersion: 1\nFilename: pool/main/%s.deb\nSHA256: cafebabe\n\n' \
+    "$DEB_DEP" "$DEB_DEP" >> "$TDIR/debian-Packages"
 for component in main contrib non-free non-free-firmware; do
     mkdir -p "$DEB_MIRROR/dists/testing/$component/binary-amd64"
     gzip -c "$TDIR/debian-Packages" \
         > "$DEB_MIRROR/dists/testing/$component/binary-amd64/Packages.gz"
 done
-cp "$STAGE/config/debian-machine.lua" "$DEB_CFGDIR/debian-machine.lua"
-sed -i "s|https://deb.debian.org/debian|file://$DEB_MIRROR|" "$DEB_CFGDIR/debian-machine.lua"
+sed -i "s|https://deb.debian.org/debian|file://$DEB_MIRROR|" \
+    "$STAGE/config/debian-machine.lua"
 DEB_DRY=$(PATH="$DEB_FAKEBIN:$PATH" TARGET_ROOT="$TDIR/debian-target" \
-    "$STAGE/run-install.sh" --dry-run --device /dev/nbd99 \
-    --config "$DEB_CFGDIR/debian-machine.lua" 2>&1) || {
+    "$STAGE/run-install.sh" --target deb --dry-run --device /dev/nbd99 2>&1) || {
     printf '%s\n' "$DEB_DRY" | tail -20; echo "FAIL: Debian installer dry-run"; exit 1;
 }
-printf '%s\n' "$DEB_DRY" | grep -Eq '[1-9][0-9]* packages locked' || {
-    echo "FAIL: Debian dry-run locked no packages"; exit 1;
+DEB_LOCKED=$(printf '%s\n' "$DEB_DRY" | sed -n 's/.* \([0-9][0-9]*\) packages locked/\1/p')
+[ -n "$DEB_LOCKED" ] && [ "$DEB_LOCKED" -gt "$DEB_REQUESTED" ] || {
+    echo "FAIL: Debian dry-run locked $DEB_LOCKED packages for $DEB_REQUESTED requests (closure missing $DEB_DEP)"; exit 1;
 }
-printf '%s\n' "$DEB_DRY" | grep -q 'repos: deb' || {
-    echo "FAIL: Debian dry-run lost the deb repo type"; exit 1;
-}
-printf '%s\n' "$DEB_DRY" | grep -q 'testing' || {
-    echo "FAIL: Debian dry-run lost the testing suite"; exit 1;
+printf '%s\n' "$DEB_DRY" | grep -Fxq "  repos: deb file://$DEB_MIRROR (testing)" || {
+    echo "FAIL: Debian dry-run lost the exact repo/suite line"; exit 1;
 }
 ! printf '%s\n' "$DEB_DRY" | grep -q 'target package manager executed' || {
     echo "FAIL: Debian dry-run executed a target package manager"; exit 1;
