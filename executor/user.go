@@ -1021,60 +1021,88 @@ func stampUserUsr(genDir, userStore string, pins map[string]pkgPin) error {
 	}
 	sort.Strings(names)
 	owner := make(map[string]string)
+	dirOwner := make(map[string]string)
 	linkFails := 0
 	type absLink struct{ dst, tgt string }
 	var absLinks []absLink
 	for _, name := range names {
 		v := pins[name].Version
-		root := filepath.Join(userStore, name, v, "usr")
-		if err := filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
-			if err != nil {
-				if os.IsNotExist(err) {
-					return filepath.SkipDir // no store entry at all
-				}
-				if fi != nil && fi.IsDir() {
-					return filepath.SkipDir
-				}
+		for _, top := range []string{"usr", "opt"} {
+			root := filepath.Join(userStore, name, v, top)
+			if err := os.MkdirAll(filepath.Join(genDir, top), 0755); err != nil {
 				return err
 			}
-			rel, err := filepath.Rel(root, p)
-			if err != nil || rel == "." {
-				return err
-			}
-			dst := filepath.Join(genDir, "usr", rel)
-			switch {
-			case fi.IsDir():
-				return os.MkdirAll(dst, 0755) // dirs MERGE: both trees' contents land inside
-			case fi.Mode()&os.ModeSymlink != 0:
-				tgt, err := os.Readlink(p)
+			if err := filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
 				if err != nil {
+					if os.IsNotExist(err) {
+						return filepath.SkipDir // no store entry at all
+					}
+					if fi != nil && fi.IsDir() {
+						return filepath.SkipDir
+					}
 					return err
 				}
-				if filepath.IsAbs(tgt) {
-					absLinks = append(absLinks, absLink{dst, tgt}) // resolved in pass 2, #86
+				rel, err := filepath.Rel(root, p)
+				if err != nil || rel == "." {
+					return err
+				}
+				dst := filepath.Join(genDir, top, rel)
+				ownerPath := filepath.Join(top, rel)
+				if fi.IsDir() {
+					if prev, dup := owner[ownerPath]; dup {
+						fmt.Printf("NOTE: %s %s: %s already provided by %s\n", name, v, filepath.ToSlash(ownerPath), prev)
+						return filepath.SkipDir
+					}
+					if _, seen := dirOwner[ownerPath]; !seen {
+						dirOwner[ownerPath] = name
+					}
+					if st, err := os.Lstat(dst); err == nil {
+						if st.IsDir() && st.Mode()&os.ModeSymlink == 0 {
+							return nil
+						}
+						fmt.Printf("NOTE: %s %s: %s is blocked by an existing non-directory entry\n", name, v, filepath.ToSlash(ownerPath))
+						return filepath.SkipDir
+					} else if !os.IsNotExist(err) {
+						return err
+					}
+					return os.MkdirAll(dst, 0755) // real dirs merge; symlinked dirs do not
+				}
+				if fi.Mode()&os.ModeType != 0 && fi.Mode()&os.ModeSymlink == 0 {
+					return nil // irregular file (fifo, device): package noise, skip
+				}
+				if prev, dup := owner[ownerPath]; dup {
+					fmt.Printf("NOTE: %s %s: %s already provided by %s\n", name, v, filepath.ToSlash(ownerPath), prev)
 					return nil
 				}
-				return os.Symlink(tgt, dst) // relative targets resolve inside the tree
-			case fi.Mode()&os.ModeType != 0:
-				return nil // irregular file (fifo, device): package noise, skip
-			}
-			if prev, dup := owner[rel]; dup {
-				fmt.Printf("NOTE: %s %s: usr/%s already provided by %s\n", name, v, filepath.ToSlash(rel), prev)
+				if prev, dup := dirOwner[ownerPath]; dup {
+					fmt.Printf("NOTE: %s %s: %s already provided by %s\n", name, v, filepath.ToSlash(ownerPath), prev)
+					return nil
+				}
+				owner[ownerPath] = name
+				if fi.Mode()&os.ModeSymlink != 0 {
+					tgt, err := os.Readlink(p)
+					if err != nil {
+						return err
+					}
+					if filepath.IsAbs(tgt) {
+						absLinks = append(absLinks, absLink{dst, tgt})
+						return nil
+					}
+					return os.Symlink(tgt, dst)
+				}
+				if err := os.Link(p, dst); err != nil {
+					if errors.Is(err, os.ErrExist) {
+						return nil
+					}
+					if err := os.Symlink(p, dst); err != nil && !errors.Is(err, os.ErrExist) {
+						return err
+					}
+					linkFails++
+				}
 				return nil
+			}); err != nil {
+				return err
 			}
-			owner[rel] = name
-			if err := os.Link(p, dst); err != nil {
-				if errors.Is(err, os.ErrExist) {
-					return nil
-				}
-				if err := os.Symlink(p, dst); err != nil && !errors.Is(err, os.ErrExist) {
-					return err
-				}
-				linkFails++
-			}
-			return nil
-		}); err != nil {
-			return err
 		}
 	}
 	// Pass 2 (#86): absolute in-package symlinks (Arch ships e.g.
@@ -1084,14 +1112,27 @@ func stampUserUsr(genDir, userStore string, pins map[string]pkgPin) error {
 	// Only after every package is linked can we see whether the pinned
 	// set itself provides the target; if it does, relink farm-relative,
 	// otherwise keep the absolute target (a genuine system dependency).
+	resolvedGen, err := filepath.EvalSymlinks(genDir)
+	if err != nil {
+		return err
+	}
 	for _, l := range absLinks {
 		tgt := l.tgt
-		if rest, ok := strings.CutPrefix(tgt, "/usr/"); ok {
-			farm := filepath.Join(genDir, "usr", rest)
-			if _, err := os.Lstat(farm); err == nil {
-				if rel, err := filepath.Rel(filepath.Dir(l.dst), farm); err == nil {
-					tgt = rel
+		for _, root := range []string{"usr", "opt"} {
+			if rest, ok := strings.CutPrefix(tgt, "/"+root+"/"); ok {
+				farm := filepath.Join(genDir, root, rest)
+				relFarm, relErr := filepath.Rel(genDir, farm)
+				lexicallyInside := relErr == nil && relFarm != ".." && !strings.HasPrefix(relFarm, ".."+string(filepath.Separator))
+				resolvedFarm, resolveErr := filepath.EvalSymlinks(farm)
+				resolvedRel, resolvedRelErr := filepath.Rel(resolvedGen, resolvedFarm)
+				resolvedInside := resolveErr == nil && resolvedRelErr == nil && resolvedRel != ".." &&
+					!strings.HasPrefix(resolvedRel, ".."+string(filepath.Separator))
+				if lexicallyInside && resolvedInside {
+					if rel, err := filepath.Rel(filepath.Dir(l.dst), farm); err == nil {
+						tgt = rel
+					}
 				}
+				break
 			}
 		}
 		if err := os.Symlink(tgt, l.dst); err != nil && !errors.Is(err, os.ErrExist) {

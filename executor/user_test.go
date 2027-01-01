@@ -1401,6 +1401,38 @@ func TestStampUserUsrMerge(t *testing.T) {
 	// exactly usr/bin/helix -> /usr/lib/helix/hx, #86), plus an absolute
 	// link to something no pinned package provides (system dependency)
 	put("helix", "25.07", "usr/lib/helix/hx", "ELF-standin\n")
+	put("brave-bin", "1.0", "opt/brave/brave", "brave-elf\n")
+	put("aaa", "1.0", "opt/shared-dir/content", "directory owner\n")
+	put("bbb", "2.0", "opt/brave/metadata", "owned by bbb\n")
+	put("bbb", "2.0", "opt/alias/payload", "must stay out\n")
+	outsideDir := filepath.Join(tmp, "opt-outside")
+	if err := os.MkdirAll(filepath.Join(userStore, "aaa", "1.0", "opt"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../opt-outside", filepath.Join(userStore, "aaa", "1.0", "opt", "alias")); err != nil {
+		t.Fatal(err)
+	}
+	braveOpt := filepath.Join(userStore, "brave-bin", "1.0", "opt", "brave")
+	if err := os.MkdirAll(braveOpt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("brave", filepath.Join(braveOpt, "metadata")); err != nil {
+		t.Fatal(err)
+	}
+	braveTopOpt := filepath.Join(userStore, "brave-bin", "1.0", "opt")
+	if err := os.Symlink("brave", filepath.Join(braveTopOpt, "shared-dir")); err != nil {
+		t.Fatal(err)
+	}
+	braveBin := filepath.Join(userStore, "brave-bin", "1.0", "usr", "bin")
+	if err := os.MkdirAll(braveBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/opt/brave/brave", filepath.Join(braveBin, "brave")); err != nil {
+		t.Fatal(err)
+	}
 	hx := filepath.Join(userStore, "helix", "25.07", "usr", "bin")
 	if err := os.MkdirAll(hx, 0o755); err != nil {
 		t.Fatal(err)
@@ -1411,9 +1443,26 @@ func TestStampUserUsrMerge(t *testing.T) {
 	if err := os.Symlink("/usr/share/never-pinned", filepath.Join(hx, "sysdep")); err != nil {
 		t.Fatal(err)
 	}
+	outside := filepath.Join(tmp, "outside")
+	if err := os.WriteFile(outside, []byte("outside\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outsideSecret := filepath.Join(outsideDir, "secret")
+	if err := os.WriteFile(outsideSecret, []byte("secret\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(userStore, "aaa", "1.0", "opt", "vendor")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/opt/vendor/secret", filepath.Join(hx, "vendor-secret")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/usr/../../outside", filepath.Join(hx, "escape")); err != nil {
+		t.Fatal(err)
+	}
 
 	genDir := filepath.Join(tmp, "gen")
-	pins := map[string]pkgPin{"bbb": {Version: "2.0"}, "aaa": {Version: "1.0"}, "helix": {Version: "25.07"}}
+	pins := map[string]pkgPin{"bbb": {Version: "2.0"}, "aaa": {Version: "1.0"}, "helix": {Version: "25.07"}, "brave-bin": {Version: "1.0"}}
 	out, err := runCaptured(t, func() error { return stampUserUsr(genDir, userStore, pins) })
 	if err != nil {
 		t.Fatalf("stampUserUsr: %v\n%s", err, out)
@@ -1468,6 +1517,42 @@ func TestStampUserUsrMerge(t *testing.T) {
 	// absolute target NO pinned package provides stays verbatim (system dep)
 	if tgt, err := os.Readlink(filepath.Join(genDir, "usr", "bin", "sysdep")); err != nil || tgt != "/usr/share/never-pinned" {
 		t.Errorf("system-dep absolute link changed: %q, %v", tgt, err)
+	}
+	if tgt, err := os.Readlink(filepath.Join(genDir, "usr", "bin", "escape")); err != nil || tgt != "/usr/../../outside" {
+		t.Errorf("escaping absolute link was rewritten outside the generation: %q, %v", tgt, err)
+	}
+	if tgt, err := os.Readlink(filepath.Join(genDir, "usr", "bin", "vendor-secret")); err != nil || tgt != "/opt/vendor/secret" {
+		t.Errorf("symlinked-ancestor escape was rewritten: %q, %v", tgt, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(genDir, "opt", "brave", "metadata")); err != nil || string(b) != "owned by bbb\n" {
+		t.Errorf("later /opt symlink replaced an existing file: %q, %v", b, err)
+	}
+	if !strings.Contains(out, "brave-bin 1.0: opt/brave/metadata already provided by bbb") {
+		t.Errorf("missing /opt collision note:\n%s", out)
+	}
+	if _, err := os.Lstat(filepath.Join(outsideDir, "payload")); !os.IsNotExist(err) {
+		t.Errorf("later package traversed an opt directory symlink: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(genDir, "opt", "shared-dir", "content")); err != nil || string(b) != "directory owner\n" {
+		t.Errorf("later /opt symlink replaced an existing directory: %q, %v", b, err)
+	}
+	if !strings.Contains(out, "brave-bin 1.0: opt/shared-dir already provided by aaa") {
+		t.Errorf("missing symlink-over-directory note:\n%s", out)
+	}
+	brave := filepath.Join(genDir, "usr", "bin", "brave")
+	if tgt, err := os.Readlink(brave); err != nil || filepath.IsAbs(tgt) {
+		t.Errorf("usr/bin/brave must be farm-relative: %q, %v", tgt, err)
+	} else {
+		live := filepath.Join(tmp, "home", ".local", "usr")
+		if err := os.MkdirAll(filepath.Dir(live), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(genDir, "usr"), live); err != nil {
+			t.Fatal(err)
+		}
+		if b, err := os.ReadFile(filepath.Join(live, "bin", "brave")); err != nil || string(b) != "brave-elf\n" {
+			t.Errorf("activated usr/bin/brave does not resolve into opt: %q, %v", b, err)
+		}
 	}
 	// shebang rewrite: profile provides python3 (rewritten through the alias,
 	// flags kept, exec bit kept); ruby it does not (left untouched)
