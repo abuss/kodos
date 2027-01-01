@@ -73,6 +73,32 @@ rm -f "$TDIR/network.log" "$TDIR/network.state"
 out=$(env $common_env NET_MODE=ether sh "$TDIR/payload/run-install.sh" --dry-run 2>&1)
 printf '%s\n' "$out" | grep -q 'KODOS-ARGS:' || { echo 'FAIL: existing dry-run did not delegate'; exit 1; }
 [ ! -s "$TDIR/network.log" ] || { echo 'FAIL: dry-run mutated networking'; exit 1; }
+
+for target in alpine arch deb; do
+    out=$(env $common_env NET_MODE=ether sh "$TDIR/payload/run-install.sh" --dry-run --target "$target" 2>&1)
+    case "$target" in
+        alpine) expected=alpine-machine.lua ;;
+        arch) expected=arch-machine.lua ;;
+        deb) expected=debian-machine.lua ;;
+    esac
+    printf '%s\n' "$out" | grep -q -- "--config $TDIR/payload/config/$expected" || {
+        echo "FAIL: --target $target did not select config/$expected"; exit 1;
+    }
+done
+if env $common_env NET_MODE=ether sh "$TDIR/payload/run-install.sh" --dry-run \
+        --config X --target deb > "$TDIR/config-target.out" 2>&1; then
+    echo 'FAIL: --config and --target were accepted together'; exit 1
+fi
+grep -q 'cannot combine --config with --target' "$TDIR/config-target.out" || {
+    echo 'FAIL: --config/--target conflict is unclear'; exit 1;
+}
+if env $common_env NET_MODE=ether sh "$TDIR/payload/run-install.sh" --dry-run \
+        </dev/null > "$TDIR/no-selector.out" 2>&1; then
+    echo 'FAIL: no selector was accepted in a non-terminal process'; exit 1
+fi
+grep -q 'select a target' "$TDIR/no-selector.out" || {
+    echo 'FAIL: missing-selector error is unclear'; exit 1;
+}
 if env $common_env NET_MODE=ether sh "$TDIR/payload/run-install.sh" --dry-run --network-only > "$TDIR/dry-remote.out" 2>&1; then
     echo 'FAIL: --dry-run --network-only was accepted'; exit 1
 fi
