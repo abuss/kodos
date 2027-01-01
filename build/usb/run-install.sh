@@ -24,26 +24,82 @@ set -eu
 PAYLOAD=$(cd "$(dirname "$0")" && pwd)
 KODOS=$PAYLOAD/bin/kodos
 
-# Flags the launcher itself needs: --config FILE overrides the staged
-# config/*-machine.lua default (any name, e.g. config/odin.lua), --device
-# feeds the self-stick guard below, --dry-run silences host apk installs.
+# Flags the launcher itself needs. Rotate retained arguments to the end so
+# stripping remains positional and preserves spaces/quoting exactly.
 CFG=""
+TARGET=""
 DRY=""
 DEVQ=""
 NETWORK_ONLY=""
-prev=""
-for a in "$@"; do
-    [ "$a" = "--dry-run" ] && DRY=1
-    [ "$a" = "--network-only" ] && NETWORK_ONLY=1
-    [ "$prev" = "--config" ] && CFG=$a
-    [ "$prev" = "--device" ] && DEVQ=$a
-    prev=$a
+remaining=$#
+while [ "$remaining" -gt 0 ]; do
+    case "$1" in
+        --target)
+            [ "$remaining" -gt 1 ] || { echo "ERROR: --target requires alpine, arch, or deb" >&2; exit 1; }
+            TARGET=$2
+            shift 2
+            remaining=$((remaining - 2))
+            ;;
+        --config|--device)
+            [ "$remaining" -gt 1 ] || { echo "ERROR: $1 requires a value" >&2; exit 1; }
+            option=$1
+            value=$2
+            [ "$option" != --config ] || CFG=$value
+            [ "$option" != --device ] || DEVQ=$value
+            shift 2
+            set -- "$@" "$option" "$value"
+            remaining=$((remaining - 2))
+            ;;
+        --network-only)
+            NETWORK_ONLY=1
+            shift
+            remaining=$((remaining - 1))
+            ;;
+        *)
+            argument=$1
+            [ "$argument" != --dry-run ] || DRY=1
+            shift
+            set -- "$@" "$argument"
+            remaining=$((remaining - 1))
+            ;;
+    esac
 done
-[ -n "$CFG" ] || CFG=$(ls "$PAYLOAD"/config/*-machine.lua 2>/dev/null | head -1)
+
 [ -z "$DRY" ] || [ -z "$NETWORK_ONLY" ] || {
     echo "ERROR: cannot combine --dry-run with --network-only" >&2
     exit 1
 }
+[ -z "$CFG" ] || [ -z "$TARGET" ] || {
+    echo "ERROR: cannot combine --config with --target" >&2
+    exit 1
+}
+if [ -n "$TARGET" ]; then
+    case "$TARGET" in
+        alpine) CFG=$PAYLOAD/config/alpine-machine.lua ;;
+        arch) CFG=$PAYLOAD/config/arch-machine.lua ;;
+        deb) CFG=$PAYLOAD/config/debian-machine.lua ;;
+        *) echo "ERROR: unknown target '$TARGET' (expected alpine, arch, or deb)" >&2; exit 1 ;;
+    esac
+    [ -f "$CFG" ] || { echo "ERROR: target config not found: $CFG" >&2; exit 1; }
+elif [ -z "$CFG" ] && [ -z "$NETWORK_ONLY" ]; then
+    if [ -t 0 ]; then
+        printf 'Select target (1=alpine, 2=arch, 3=deb): '
+        IFS= read -r selection
+        case "$selection" in
+            1) CFG=$PAYLOAD/config/alpine-machine.lua ;;
+            2) CFG=$PAYLOAD/config/arch-machine.lua ;;
+            3) CFG=$PAYLOAD/config/debian-machine.lua ;;
+            *) echo "ERROR: invalid target selection" >&2; exit 1 ;;
+        esac
+    else
+        echo 'ERROR: select a target with --target alpine|arch|deb or provide --config FILE' >&2
+        exit 1
+    fi
+    [ -f "$CFG" ] || { echo "ERROR: target config not found: $CFG" >&2; exit 1; }
+fi
+if [ -z "$NETWORK_ONLY" ] && [ -n "$CFG" ]; then
+    [ -f "$CFG" ] || { echo "ERROR: config not found: $CFG" >&2; exit 1; }
+fi
 
 [ -x "$KODOS" ] || { echo "ERROR: no $KODOS (payload copied wrong?)"; exit 1; }
 
