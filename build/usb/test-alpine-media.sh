@@ -164,16 +164,19 @@ done
 # A local static index keeps this media test deterministic while exercising
 # the real deb index parser and closure resolver through the staged launcher.
 : > "$TDIR/debian-Packages"
-DEB_DEP=media-transitive-dep
+DEB_DEP_ONE=media-transitive-dep-one
+DEB_DEP_TWO=media-transitive-dep-two
 DEB_REQUESTED=$(jq -r '.actions[] | select(.op=="install_packages") | .names | length' "$DEB_IR")
 jq -r '.actions[] | select(.op=="install_packages") | .names[]' "$DEB_IR" | while IFS= read -r pkg; do
     depends=""
-    [ "$pkg" != sudo ] || depends="Depends: $DEB_DEP"
+    [ "$pkg" != sudo ] || depends="Depends: $DEB_DEP_ONE"
     printf 'Package: %s\nVersion: 1\nFilename: pool/main/%s.deb\nSHA256: deadbeef\n%s\n\n' \
         "$pkg" "$pkg" "$depends" >> "$TDIR/debian-Packages"
 done
-printf 'Package: %s\nVersion: 1\nFilename: pool/main/%s.deb\nSHA256: cafebabe\n\n' \
-    "$DEB_DEP" "$DEB_DEP" >> "$TDIR/debian-Packages"
+printf 'Package: %s\nVersion: 1\nFilename: pool/main/%s.deb\nSHA256: cafebabe\nDepends: %s\n\n' \
+    "$DEB_DEP_ONE" "$DEB_DEP_ONE" "$DEB_DEP_TWO" >> "$TDIR/debian-Packages"
+printf 'Package: %s\nVersion: 1\nFilename: pool/main/%s.deb\nSHA256: feedface\n\n' \
+    "$DEB_DEP_TWO" "$DEB_DEP_TWO" >> "$TDIR/debian-Packages"
 for component in main contrib non-free non-free-firmware; do
     mkdir -p "$DEB_MIRROR/dists/testing/$component/binary-amd64"
     gzip -c "$TDIR/debian-Packages" \
@@ -186,9 +189,26 @@ DEB_DRY=$(PATH="$DEB_FAKEBIN:$PATH" TARGET_ROOT="$TDIR/debian-target" \
     printf '%s\n' "$DEB_DRY" | tail -20; echo "FAIL: Debian installer dry-run"; exit 1;
 }
 DEB_LOCKED=$(printf '%s\n' "$DEB_DRY" | sed -n 's/.* \([0-9][0-9]*\) packages locked/\1/p')
-[ -n "$DEB_LOCKED" ] && [ "$DEB_LOCKED" -gt "$DEB_REQUESTED" ] || {
-    echo "FAIL: Debian dry-run locked $DEB_LOCKED packages for $DEB_REQUESTED requests (closure missing $DEB_DEP)"; exit 1;
+DEB_EXPECTED=$((DEB_REQUESTED + 2))
+[ "$DEB_LOCKED" = "$DEB_EXPECTED" ] || {
+    echo "FAIL: Debian dry-run locked $DEB_LOCKED packages, want $DEB_EXPECTED ($DEB_REQUESTED + 2)"; exit 1;
 }
+set --
+for component in main contrib non-free non-free-firmware; do
+    plain="$DEB_MIRROR/dists/testing/$component/binary-amd64/Packages-plain"
+    gzip -dc "$DEB_MIRROR/dists/testing/$component/binary-amd64/Packages.gz" > "$plain"
+    set -- "$@" "$plain"
+done
+DEB_LOCK=$("$STAGE/bin/kodos" lua lockfile.lua 1 "$@" -- \
+    "$STAGE/config/debian-machine.lua") || {
+    echo "FAIL: Debian lock output failed"; exit 1;
+}
+for dep in "$DEB_DEP_ONE" "$DEB_DEP_TWO"; do
+    printf '%s\n' "$DEB_LOCK" | jq -e --arg dep "$dep" '.packages[$dep] != null' \
+        >/dev/null || {
+        echo "FAIL: Debian lock output is missing transitive dependency $dep"; exit 1;
+    }
+done
 printf '%s\n' "$DEB_DRY" | grep -Fxq "  repos: deb file://$DEB_MIRROR (testing)" || {
     echo "FAIL: Debian dry-run lost the exact repo/suite line"; exit 1;
 }
