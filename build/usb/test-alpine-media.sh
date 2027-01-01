@@ -39,9 +39,15 @@ STAGE_ONLY=1 OUT="$STAGE" sh "$REPO/build/usb/mkinstall-usb.sh" \
     tail -20 "$TDIR/alpine-stage.log"; echo "FAIL: staging"; exit 1;
 }
 
-for f in bin/kodos config/alpine-machine.lua repo/x86_64/APKINDEX.tar.gz live-ssh.sh; do
+for f in bin/kodos config/alpine-machine.lua config/arch-machine.lua \
+        config/debian-machine.lua repo/x86_64/APKINDEX.tar.gz live-ssh.sh README.md; do
     [ -s "$STAGE/$f" ] || { echo "FAIL: missing staged $f"; exit 1; }
 done
+[ "$(find "$STAGE/config" -maxdepth 1 -name '*.lua' | wc -l)" -eq 3 ] || {
+    echo "FAIL: stage must contain exactly three config files"; exit 1;
+}
+[ ! -e "$STAGE/arch-live-ssh.sh" ] || { echo "FAIL: stage has target-specific SSH script"; exit 1; }
+[ ! -e "$STAGE/README-arch.md" ] || { echo "FAIL: stage has target-specific README"; exit 1; }
 for pkg in git openssh wpa_supplicant; do
     find "$STAGE/repo/x86_64" -maxdepth 1 -name "$pkg-*.apk" | grep -q . || {
         echo "FAIL: live $pkg apk is not staged"; exit 1;
@@ -105,7 +111,7 @@ lua -e 'local c=dofile(arg[0]); assert(type(c)=="table", "embedded config did no
 
 # Dry-run through the launcher: reaches the plan; the apk closure resolves via
 # the vendored static apk-tools (--apk passes through to kodos install).
-DRY=$("$STAGE/run-install.sh" --dry-run --device /dev/nbd99 \
+DRY=$("$STAGE/run-install.sh" --target alpine --dry-run --device /dev/nbd99 \
         --apk "$REPO/vm/apk-tools-static" 2>&1) || {
     printf '%s\n' "$DRY" | tail -20; echo "FAIL: installer dry-run"; exit 1;
 }
@@ -125,7 +131,7 @@ printf '%s\n' "$DRY" | grep -q 'dl-cdn.alpinelinux.org' || {
 }
 
 # --force-wipe must reach the planned stream; the default plan must never wipe.
-FORCE=$("$STAGE/run-install.sh" --dry-run --force-wipe --device /dev/nbd99 \
+FORCE=$("$STAGE/run-install.sh" --target alpine --dry-run --force-wipe --device /dev/nbd99 \
         --apk "$REPO/vm/apk-tools-static" 2>&1)
 if ! printf '%s\n' "$FORCE" | grep -q 'partition_disk(wipe)'; then
     printf '%s\n' "$FORCE" | tail -15
@@ -140,7 +146,7 @@ mkdir -p "$TDIR/fakebin"
 printf '#!/bin/sh\n[ "$1" = -n -o "$1" = --mountpoint ] && echo /dev/nbd99\nexit 0\n' > "$TDIR/fakebin/findmnt"
 printf '#!/bin/sh\necho nbd99\nexit 0\n' > "$TDIR/fakebin/lsblk"
 chmod +x "$TDIR/fakebin/findmnt" "$TDIR/fakebin/lsblk"
-if PATH="$TDIR/fakebin:$PATH" "$STAGE/run-install.sh" --dry-run --device /dev/nbd99 2>&1 | grep -q 'USB stick'; then
+if PATH="$TDIR/fakebin:$PATH" "$STAGE/run-install.sh" --target alpine --dry-run --device /dev/nbd99 2>&1 | grep -q 'USB stick'; then
     : # expected refusal
 else
     echo "installer did not refuse the live stick"; exit 1

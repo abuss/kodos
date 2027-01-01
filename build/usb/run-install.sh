@@ -272,7 +272,7 @@ if [ -n "$IS_ARCH" ]; then
     # (SKIP_SSHD=1 to opt out; needs LAN, which the install needs anyway.
     # The Alpine stick starts no sshd — deliberate.)
     if [ -z "$DRY" ] && [ -z "${SKIP_SSHD:-}" ]; then
-        sh "$PAYLOAD/arch-live-ssh.sh" || echo "WARN: live sshd setup failed; continuing on the console" >&2
+        sh "$PAYLOAD/live-ssh.sh" || echo "WARN: live sshd setup failed; continuing on the console" >&2
     fi
 fi
 

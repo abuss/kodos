@@ -32,6 +32,13 @@ grep -Fq 'install --config "$CFG" --binary "$KODOS"' "$REPO/build/usb/run-instal
     exit 1
 }
 
+grep -Fq 'sh "$PAYLOAD/live-ssh.sh"' "$REPO/build/usb/run-install.sh" || {
+    echo "FAIL: installer does not use the unified live SSH script"; exit 1;
+}
+if grep -Fq 'arch-live-ssh.sh' "$REPO/build/usb/run-install.sh"; then
+    echo "FAIL: installer references the removed Arch SSH script"; exit 1;
+fi
+
 # --config FILE: any host config name (module-based odin/eszkoz configs)
 # must be accepted and passed through; the config/*-machine.lua glob is
 # only the default, and the Arch gate reads the repos type, not the file
@@ -53,11 +60,11 @@ printf '%s\n' "$CFGOUT" | grep -q -- "--config $CFGTEST/config/odin.lua" || {
     printf '%s\n' "$CFGOUT" | tail -5
     exit 1
 }
-# default stays: with no --config, the staged *-machine.lua is used
-cp "$CFGTEST/config/odin.lua" "$CFGTEST/config/staged-machine.lua"
-CFGOUT=$(SKIP_SSHD=1 sh "$CFGTEST/run-install.sh" --dry-run 2>&1) || true
-printf '%s\n' "$CFGOUT" | grep -q -- "--config $CFGTEST/config/staged-machine.lua" || {
-    echo "FAIL: default config/*-machine.lua no longer picked up"
+# --target selects the matching staged config when multiple files are present.
+cp "$CFGTEST/config/odin.lua" "$CFGTEST/config/arch-machine.lua"
+CFGOUT=$(SKIP_SSHD=1 sh "$CFGTEST/run-install.sh" --target arch --dry-run 2>&1) || true
+printf '%s\n' "$CFGOUT" | grep -q -- "--config $CFGTEST/config/arch-machine.lua" || {
+    echo "FAIL: --target arch did not pick config/arch-machine.lua"
     printf '%s\n' "$CFGOUT" | tail -5
     exit 1
 }
@@ -78,22 +85,25 @@ if [ -f "$CFGTEST/config/secrets.json" ]; then
     exit 1
 fi
 
-if ARCH_DESC_DIR= PACMAN_BIN=/nonexistent STAGE_ONLY=1 OUT="$STAGE" \
-        sh "$REPO/build/usb/mkinstall-usb.sh" arch \
-        > "$TDIR/arch-stage-no-pacman.log" 2>&1; then
-    echo "FAIL: missing pacman was accepted"; exit 1
-fi
-grep -qi pacman "$TDIR/arch-stage-no-pacman.log" || {
-    echo "FAIL: missing-pacman error does not name pacman"; exit 1
+ARCH_DESC_DIR= PACMAN_BIN=/nonexistent STAGE_ONLY=1 OUT="$STAGE" \
+    sh "$REPO/build/usb/mkinstall-usb.sh" arch \
+    > "$TDIR/arch-stage-no-pacman.log" 2>&1 || {
+    tail -20 "$TDIR/arch-stage-no-pacman.log"; echo "FAIL: staging required pacman"; exit 1;
 }
 
 ARCH_DESC_DIR=$DESC_DIR STAGE_ONLY=1 OUT="$STAGE" \
     sh "$REPO/build/usb/mkinstall-usb.sh" arch \
     > "$TDIR/arch-stage.log" 2>&1
 
-for f in bin/kodos config/arch-machine.lua repo/x86_64/APKINDEX.tar.gz live-ssh.sh arch-live-ssh.sh; do
+for f in bin/kodos config/alpine-machine.lua config/arch-machine.lua \
+        config/debian-machine.lua repo/x86_64/APKINDEX.tar.gz live-ssh.sh README.md; do
     [ -s "$STAGE/$f" ] || { echo "FAIL: missing staged $f"; exit 1; }
 done
+[ "$(find "$STAGE/config" -maxdepth 1 -name '*.lua' | wc -l)" -eq 3 ] || {
+    echo "FAIL: stage must contain exactly three config files"; exit 1;
+}
+[ ! -e "$STAGE/arch-live-ssh.sh" ] || { echo "FAIL: stage has target-specific SSH script"; exit 1; }
+[ ! -e "$STAGE/README-arch.md" ] || { echo "FAIL: stage has target-specific README"; exit 1; }
 for pkg in git openssh wpa_supplicant; do
     find "$STAGE/repo/x86_64" -maxdepth 1 -name "$pkg-*.apk" | grep -q . || {
         echo "FAIL: live $pkg apk is not staged"; exit 1;
@@ -141,58 +151,23 @@ if ! printf '%s\n' "$ARCH_GEN" | grep -q '"op": "create_swap"'; then
     echo "FAIL: Arch IR has no create_swap op"; exit 1
 fi
 
-cat > "$TDIR/fake-pacman.sh" <<'EOF'
-#!/bin/sh
-set -eu
-[ -z "${PACMAN_FAIL:-}" ] || { echo "fake pacman -Sy failed" >&2; exit 1; }
-conf=
-while [ $# -gt 0 ]; do
-    if [ "$1" = --config ]; then shift; conf=${1:-}; fi
-    shift
-done
-db=$(sed -n 's/^DBPath = //p' "$conf" | head -1)
-[ -n "$db" ] || { echo "fake pacman: no DBPath" >&2; exit 1; }
-mkdir -p "$db/sync"
-: > "$db/sync/core.db"
-: > "$db/sync/extra.db"
-exit 0
-EOF
-chmod +x "$TDIR/fake-pacman.sh"
-
-if ARCH_DESC_DIR= PACMAN_BIN="$TDIR/fake-pacman.sh" STAGE_ONLY=1 OUT="$STAGE" \
-        sh "$REPO/build/usb/mkinstall-usb.sh" arch \
-        > "$TDIR/arch-stage-empty-db.log" 2>&1; then
-    echo "FAIL: empty sync DB was accepted"; exit 1
-fi
-grep -qi 'desc' "$TDIR/arch-stage-empty-db.log" || {
-    echo "FAIL: empty-DB error does not name desc"; exit 1
-}
-
-if PACMAN_FAIL=1 ARCH_DESC_DIR= PACMAN_BIN="$TDIR/fake-pacman.sh" \
-        STAGE_ONLY=1 OUT="$STAGE" sh "$REPO/build/usb/mkinstall-usb.sh" arch \
-        > "$TDIR/arch-stage-pacman-fail.log" 2>&1; then
-    echo "FAIL: failed pacman -Sy was accepted"; exit 1
-fi
-grep -qi 'pacman -Sy failed' "$TDIR/arch-stage-pacman-fail.log" || {
-    echo "FAIL: pacman failure has no clear error"; exit 1
-}
-
 # Restore a real staged payload for the later tasks.
 ARCH_DESC_DIR=$DESC_DIR STAGE_ONLY=1 OUT="$STAGE" \
     sh "$REPO/build/usb/mkinstall-usb.sh" arch \
     > "$TDIR/arch-stage-restore.log" 2>&1
 
 sh -n "$REPO/build/usb/mkinstall-iso.sh"
-ISO=$TDIR/kodos-arch-install-test.iso
-STAGE=$STAGE TARGET=arch \
-    sh "$REPO/build/usb/mkinstall-iso.sh" "$ISO" >/dev/null
-[ -s "$ISO" ] || { echo "no Arch ISO"; exit 1; }
+ISO=$TDIR/kodos-install-test.iso
+STAGE=$STAGE sh "$REPO/build/usb/mkinstall-iso.sh" arch "$ISO" >/dev/null
+[ -s "$ISO" ] || { echo "no unified ISO"; exit 1; }
+for f in alpine-machine.lua arch-machine.lua debian-machine.lua; do
+    xorriso -indev "$ISO" -find "/kodos/config/$f" 2>/dev/null | grep -q "$f" \
+        || { echo "ISO missing /kodos/config/$f"; exit 1; }
+done
 xorriso -indev "$ISO" -find /kodos -maxdepth 1 2>/dev/null | grep -q run-install.sh \
     || { echo "ISO missing /kodos payload"; exit 1; }
-grep -Fq 'TARGET=${TARGET:-alpine}' "$REPO/build/usb/mkinstall-iso.sh" \
-    || { echo "ISO builder target passthrough missing"; exit 1; }
 
-DRY=$("$PAYLOAD/run-install.sh" --dry-run --device /dev/nbd99 2>&1)
+DRY=$("$PAYLOAD/run-install.sh" --target arch --dry-run --device /dev/nbd99 2>&1)
 printf '%s\n' "$DRY" | grep -q 'repos: arch' \
   || { echo "dry-run has no repo line"; exit 1; }
 printf '%s\n' "$DRY" | grep -q 'https://mirror.rackspace.com/archlinux' \
@@ -206,7 +181,7 @@ if printf '%s\n' "$DRY" | grep -qE 'APKINDEX|"type": "apk"|file:///'; then
 fi
 
 # --force-wipe must reach the planned stream; the default plan must never wipe.
-FORCE=$("$PAYLOAD/run-install.sh" --dry-run --force-wipe --device /dev/nbd99 2>&1)
+FORCE=$("$PAYLOAD/run-install.sh" --target arch --dry-run --force-wipe --device /dev/nbd99 2>&1)
 if ! printf '%s\n' "$FORCE" | grep -q 'partition_disk(wipe)'; then
     printf '%s\n' "$FORCE" | tail -15
     echo "FAIL: --force-wipe never reaches the planned stream"; exit 1
@@ -249,7 +224,7 @@ mkdir -p "$TDIR/fakebin"
 printf '#!/bin/sh\n[ "$1" = -n -o "$1" = --mountpoint ] && echo /dev/nbd99\nexit 0\n' > "$TDIR/fakebin/findmnt"
 printf '#!/bin/sh\necho nbd99\nexit 0\n' > "$TDIR/fakebin/lsblk"
 chmod +x "$TDIR/fakebin/findmnt" "$TDIR/fakebin/lsblk"
-if PATH="$TDIR/fakebin:$PATH" "$PAYLOAD/run-install.sh" --dry-run --device /dev/nbd99 2>&1 | grep -q 'USB stick'; then
+if PATH="$TDIR/fakebin:$PATH" "$PAYLOAD/run-install.sh" --target arch --dry-run --device /dev/nbd99 2>&1 | grep -q 'USB stick'; then
   : # expected refusal
 else
   echo "installer did not refuse the live stick"; exit 1
