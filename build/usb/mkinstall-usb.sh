@@ -128,7 +128,10 @@ stage_live_apks() {
     done < "$OUT/.closure"
     rm -f "$OUT/.closure"
     # payload-local index over exactly what we ship (live-host tools only)
-    "$APK_TOOL" index --allow-untrusted --no-warnings \
+    # --rewrite-arch: apk builds each fetch URL from the index A: field, so
+    # noarch pkgs must be listed under the repo arch or they resolve to the
+    # nonexistent <repo>/noarch/ (field failure 2027-01-01).
+    "$APK_TOOL" index --allow-untrusted --no-warnings --rewrite-arch x86_64 \
         -o "$OUT/repo/x86_64/APKINDEX.tar.gz" "$OUT"/repo/x86_64/*.apk
 }
 

@@ -9,6 +9,9 @@
 #   1. a stale cached index is refreshed, and the fresh closure is staged
 #   2. an apk missing from the mirror fails the build with a visible ERROR
 #   3. device validation happens BEFORE the expensive staging
+#   4. the payload index rewrites noarch pkgs to the repo arch — apk builds
+#      the fetch URL from the index A: field, so an A:noarch entry would send
+#      it to <repo>/noarch/ (nonexistent) instead of <repo>/x86_64/
 set -eu
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 SCRIPT="$REPO/build/usb/mkinstall-usb.sh"
@@ -49,6 +52,7 @@ esac
 CURL
 cat > "$T/bin/apk-tool" <<'TOOL'
 #!/bin/sh
+printf '%s\n' "$*" >> "$T/apk-tool-args.log"
 out=
 while [ $# -gt 0 ]; do
     case $1 in -o) shift; out=$1 ;; esac
@@ -81,6 +85,8 @@ for p in $PKGS; do
     [ -f "$T/stage1/repo/x86_64/$p-1.0.apk" ] || {
         echo "FAIL: $p-1.0.apk from the fresh index was not staged"; exit 1; }
 done
+grep -q -- '--rewrite-arch x86_64' "$T/apk-tool-args.log" || {
+    echo "FAIL: payload index was not built with --rewrite-arch x86_64 (noarch pkgs would fetch from <repo>/noarch/)"; cat "$T/apk-tool-args.log"; exit 1; }
 
 # 2. an apk rotated out of the mirror fails visibly, never silently
 rm -rf "$T/cache2" "$T/stage2"
