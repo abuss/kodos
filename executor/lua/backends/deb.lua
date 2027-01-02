@@ -65,6 +65,13 @@ M.map = {
     zig = false,
 }
 
+-- Backend-owned desktop session sets (resolve.lua): an enabled desktop pulls
+-- its set into the install set. Debian's task-* metapackages carry the full
+-- desktop; display_manager is added separately. Unknown names -> extra_packages.
+M.sessions = {
+    gnome = { "task-gnome-desktop" },
+}
+
 -- Units: note ssh.service (NOT sshd -- that is an Arch/RHEL-ism) and
 -- avahi's package name being avahi-daemon (unit = package name here).
 M.services = {

@@ -992,6 +992,37 @@ assert(pos(deb2_ir, '"contrib"') and not deb2_ir:find('"non-free-firmware"', 1, 
        "explicit components must replace the backend default")
 os.remove("_scratch_deb2.lua")
 
+-- ====== deb backend: enabling a desktop pulls the backend session set ======
+-- deb.lua M.sessions: without it generate warns "no backend session set for
+-- desktop gnome" and installs nothing for the desktop. Mirrors the arch
+-- session-set test above.
+local f_deb_desk = assert(io.open("_scratch_deb_desktop.lua", "w"))
+f_deb_desk:write([[
+return {
+    repos = { base = { type = "deb", mirror = "http://deb.example.invalid/debian",
+                       suite = "trixie" } },
+    boot = { bootloader = { type = "grub", efi = true, timeout = 5 } },
+    system = { host_name = "debd", timezone = "UTC",
+               locale = { default = "C.UTF-8" } },
+    generations = { storage = "store", root = "/kod", keep = 5 },
+    storage = { devices = { disk0 = { device = "/dev/nbd0", type = "gpt", efi = true,
+        partitions = {
+            { name = "boot", size = "512MB", type = "esp", filesystem = "vfat",
+              mountpoint = "/boot", check = false },
+            { name = "root", size = "100%", type = "linux", filesystem = "ext4",
+              mountpoint = "/" } } } } },
+    desktop = {
+        display_manager = "gdm3",
+        desktops = { gnome = { enable = true } },
+    },
+}
+]])
+f_deb_desk:close()
+local deb_desk_ir = run("_scratch_deb_desktop.lua")
+assert(deb_desk_ir:find('"task-gnome-desktop"', 1, true),
+       "deb gnome session set must pull task-gnome-desktop into the install set")
+os.remove("_scratch_deb_desktop.lua")
+
 -- apk config: no suite field may leak into configure_repos
 assert(not base:find('"suite"', 1, true),
        "apk configure_repos must NOT carry suite")
